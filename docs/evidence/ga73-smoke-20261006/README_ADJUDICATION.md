@@ -1,4 +1,4 @@
-﻿# Permanent Backup: `ga73-smoke` Run `37543348859` (Saved Before `2027-01-04` Expiry)
+# Permanent Backup: `ga73-smoke` Run `37543348859` (Saved Before `2027-01-04` Expiry)
 
 - **Source run:** `https://github.com/Kartik24Hulmukh/jittest/actions/runs/37543348859` (`main` @ `39e07bf33d6efed8842a9723c34c665ed4641926`)
 - **Artifact expiry:** `2027-01-04T22:53:03Z` — archived in-repo here (`docs/evidence/ga73-smoke-20261006/`).
@@ -6,7 +6,7 @@
 
 ## Key Numbers (`ga73-measurements.json`)
 - **Bug arm (`25/25` measured, `completion_rate = 1.0`):** **`catch_rate = 0.68` (`17/25` caught)**, **`reported_rate = 48%` (`12/25` surfaced)**, `21` catching candidates, `oracle_yield = 0.488`, `mean_cost_usd = $0.003`, `mean_seconds = 55.7 s`.
-- **Click FP arm (`40` attempted, `29` analysed, `11` deliberately silent at `risk_threshold=0.35`, `completion_rate = 0.725`):**
+- **Click FP arm (`40` attempted, `29` analysed, `11` unmeasured: `7` `below_risk_threshold` at `0.35`, `4` `no_targets_after_ranking`, `completion_rate = 0.725`):**
   - `12` PRs produced **`16` candidate-level `catching` dispositions** (pass-on-base / fail-on-head).
   - Assessor suppressed **`15 / 16` (`11 / 12` PRs) as `intended_change`** (confidence `0.70–0.95`).
   - **`1` surfaced PR report (`prs_with_a_report: 1`):**
@@ -14,7 +14,7 @@
     - **Claim:** Refactoring `echo()` to a `match` statement removed `out = out or ""` before appending `"\n"`/`b"\n"`. As a result, `utils.echo(b"", file=io.StringIO(), nl=True)` and `utils.echo(bytearray(), file=io.StringIO(), nl=True)` now raise `TypeError: string argument expected, got 'bytes'` instead of writing `"\n"`.
     - **Verified adjudication (`2026-12-21 IST`) — `intended_change` (assessor false positive; `0` real regressions in the `1` surfaced report):**
       - Originating change: **`pallets/click#3493`** (*"Handle empty bytes in echo"*, commit `4d3db84b`, merged `2026-05-21T22:46:00Z`), explicitly fixing **`pallets/click#3487`** (*"Echoing empty bytes or bytearray raises TypeError"* on `io.BytesIO()`).
-      - Verified unchanged through Click **`8.4.1`** (`2026-05-22`), **`8.5.1`** (`2026-11-06`), and `main` (`b55b5e23`, `2026-12-10`). `tests/test_utils.py::test_echo_custom_file` explicitly asserts `b = BytesIO(); click.echo(b"", b); assert b.getvalue() == b"\n"`.
+      - Verified unchanged through Click **`8.4.1`** (`2026-05-22`), **`8.5.1`** (`2026-11-06`), and `main` (`656c391b`, `src/click/utils.py` tip `b55b5e23`, `2026-12-10`). `tests/test_utils.py::test_echo_custom_file` (Click `8.4.1`) / `tests/test_utils/test_echo.py::test_echo_custom_file` (Click `8.5.1` and `main`) explicitly asserts `b = BytesIO(); click.echo(b"", b); assert b.getvalue() == b"\n"`.
       - Nuance: removing `out = out or ""` intentionally stopped coercing falsy `b""`/`bytearray()` to `str` `""`, fixing binary streams (`BytesIO`) while making `echo(b"", io.StringIO(), nl=True)` raise `TypeError` just like `echo(b"x", io.StringIO(), nl=True)` already did.
       - Remaining work for a formal FPR table: blindly human-label the other `11` PRs (all suppressed by the assessor as `intended_change`).
 
