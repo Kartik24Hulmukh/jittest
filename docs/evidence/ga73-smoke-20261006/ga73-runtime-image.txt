@@ -1,0 +1,1 @@
+localhost:5000/jittest-ga73@sha256:ed6bfdee2e1a1929ba42d66518499bb8cf3782e09d50fb42fd8b39c6cb5096b7

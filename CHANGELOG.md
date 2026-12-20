@@ -21,6 +21,37 @@
   is handled without crashing the loader. Target image inventory and full
   dependency compatibility remain release blockers (issue #198).
 
+## 0.4.2 - 2026-12-21
+
+### Packaging & Attribution
+- Set package author metadata to `Kartik Hulmukh` (name-only, no email) in
+  `pyproject.toml` and `CITATION.cff` (with ORCID
+  `https://orcid.org/0009-0005-8991-2245`).
+- Bumped version declarations to `0.4.2` across `pyproject.toml`,
+  `src/jittest/__init__.py`, `CITATION.cff`, and `CHANGELOG.md`.
+
+### Evidence
+- Archived the expiring `ga73-smoke` run `37543348859` artifacts
+  (`2026-10-06`, expiring `2027-01-04`) under
+  `docs/evidence/ga73-smoke-20261006/` along with `README_ADJUDICATION.md`
+  (adjudicating surfaced Click FP-arm Row 15 `dbf4d14c → bc36cd1a` as
+  `intended_change` — `pallets/click#3493` / `#3487`, preserved through
+  Click `8.5.1`).
+
+### Notes
+- Cutting `v0.4.2` from `main` ships all commits merged after `v0.4.1`
+  (`ef08ddbc`), including both the items in the `## Unreleased` sections
+  above (`proc.run_bounded`, persona swarm harness/tests/docs, and BASE
+  runtime-image pins from `#198`, closed `2026-09-19`) and other post-`v0.4.1`
+  changes on `main` (e.g., per-phase boundaries `#196`, path containment `#197`,
+  BASE pin wiring `#200`, `jittest.prod` observability `#201`, Option C
+  inventory verification `#220`/`#221`, Melious router `#231`, build identity
+  and provenance `#232`/`#233`, exact-byte release approval and attempt census
+  `4f7bc4a`/`0ebba47`, and subsequent hardening/eval commits).
+- `docs/release-artifacts.json` and `docs/RELEASE-ARTIFACTS.md` remain pinned
+  to the currently published `0.4.1` record until `v0.4.2` is uploaded to PyPI
+  and verified by `scripts/check_published_bytes.py`.
+
 ## 0.4.1 - 2026-09-13
 
 ### Integrity re-release (supersedes the yanked 0.4.0 artifact)
