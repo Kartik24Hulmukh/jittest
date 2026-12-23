@@ -221,6 +221,7 @@ def _get_git_sha(repo_path: Path, ref: str) -> str:
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         return res.stdout.strip()
     except Exception:
@@ -236,6 +237,7 @@ def _get_git_branch(repo_path: Path) -> str:
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         return res.stdout.strip()
     except Exception:
@@ -264,6 +266,7 @@ def _get_git_dirty(repo_path: Path) -> bool:
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         return bool(res.stdout.strip())
     except Exception:
@@ -459,6 +462,7 @@ def _verify_pass_to_pass(
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         res_h = subprocess.run(
             ["git", "-C", str(repo_path), "ls-tree", "-r", "--name-only", resolved_head],
@@ -467,6 +471,7 @@ def _verify_pass_to_pass(
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         base_files = set(res_b.stdout.splitlines())
         head_files = set(res_h.stdout.splitlines())

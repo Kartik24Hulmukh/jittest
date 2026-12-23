@@ -67,6 +67,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import DEFAULT_SANDBOX_IMAGE
+from .diff import git_env
 
 __all__ = [
     "SandboxUnavailable", "SandboxPlan", "detect_backend", "probe_backend",
@@ -250,6 +251,13 @@ def probe_backend(backend: str, image: str = DEFAULT_IMAGE) -> tuple[bool, str]:
         except OSError as exc:
             return False, f"bubblewrap probe could not start: {exc}"
 
+    if not _image_present(backend, image):
+        return (
+            False,
+            f"{backend} image {image!r} is not present locally; run "
+            f"'{backend} pull {image}' first",
+        )
+
     argv = _probe_argv(backend, image)
     try:
         proc = subprocess.run(
@@ -268,12 +276,31 @@ def probe_backend(backend: str, image: str = DEFAULT_IMAGE) -> tuple[bool, str]:
     return True, ""
 
 
+def _container_user_args() -> list[str]:
+    if hasattr(os, "getuid"):
+        uid = os.getuid()
+        gid = os.getgid()
+        if uid == 0:
+            return ["--user", "65534:65534"]
+        return ["-u", f"{uid}:{gid}"]
+    return ["--user", "65534:65534"]
+
+
 def _probe_argv(backend: str, image: str) -> list[str]:
     marker = "print('jittest-sandbox-ok')"
     if backend in ("docker", "podman"):
-        return [backend, "run", "--rm", "--network", "none",
-                "--entrypoint", "", image,
-                "python", "-c", marker]
+        return [
+            backend, "run", "--rm", "--pull=never",
+            "--network", "none",
+            "--read-only",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--memory", "256m",
+            "--pids-limit", "64",
+            *_container_user_args(),
+            "--entrypoint", "", image,
+            "python", "-c", marker,
+        ]
     bwrap_cmd = [
         "bwrap",
         "--unshare-all",
@@ -445,6 +472,21 @@ def wrap(argv: list[str], workdir: Path | str, env: dict[str, str],
     return _wrap_bwrap(argv, workdir, env), dict(env)
 
 
+def _strip_dir_prefix(path_str: str, base_dir: Path) -> str | None:
+    """Return the slash-normalized tail under ``base_dir``, or None."""
+    prefix = str(base_dir)
+    if path_str == prefix:
+        return ""
+    if prefix.endswith((os.sep, "/")):
+        if path_str.startswith(prefix):
+            return path_str[len(prefix):].replace(os.sep, "/").lstrip("/")
+        return None
+    for sep in (os.sep, "/"):
+        if path_str.startswith(prefix + sep):
+            return path_str[len(prefix) + 1:].replace(os.sep, "/").lstrip("/")
+    return None
+
+
 def _container_paths(argv: list[str], workdir: Path) -> list[str]:
     """Rewrite host paths under the checkout to their in-container location.
 
@@ -454,15 +496,18 @@ def _container_paths(argv: list[str], workdir: Path) -> list[str]:
     i.e. a NOTRUN dressed as a failure, which is the exact confusion this module
     is written to prevent.
     """
-    prefix = str(workdir)
     out = []
     for token in argv:
-        if token.startswith(prefix):
-            tail = token[len(prefix):].replace(os.sep, "/").lstrip("/")
+        tail = _strip_dir_prefix(token, workdir)
+        if tail is not None:
             out.append("/workspace/" + tail if tail else "/workspace")
-        elif token.startswith("--junitxml=") and prefix in token:
-            out.append("--junitxml=" + token.split("=", 1)[1].replace(
-                prefix, "/workspace").replace(os.sep, "/"))
+        elif token.startswith("--junitxml="):
+            rhs = token.split("=", 1)[1]
+            jtail = _strip_dir_prefix(rhs, workdir)
+            if jtail is not None:
+                out.append("--junitxml=/workspace/" + jtail if jtail else "--junitxml=/workspace")
+            else:
+                out.append(token)
         else:
             out.append(token)
     return out
@@ -478,16 +523,16 @@ def _container_pythonpath(value: str, workdir: Path) -> list[str]:
     what the candidate can import - so it is dropped rather than carried.
     """
     out: list[str] = []
-    root = str(_PACKAGE_ROOT)
     for part in value.split(os.pathsep):
         if not part:
             continue
-        if part.startswith(str(workdir)):
-            tail = part[len(str(workdir)):].replace(os.sep, "/").lstrip("/")
-            out.append("/workspace/" + tail if tail else "/workspace")
-        elif part == root or part.startswith(root + os.sep):
-            tail = part[len(root):].replace(os.sep, "/").lstrip("/")
-            out.append(_PACKAGE_MOUNT + "/" + tail if tail else _PACKAGE_MOUNT)
+        wtail = _strip_dir_prefix(part, workdir)
+        if wtail is not None:
+            out.append("/workspace/" + wtail if wtail else "/workspace")
+            continue
+        ptail = _strip_dir_prefix(part, _PACKAGE_ROOT)
+        if ptail is not None:
+            out.append(_PACKAGE_MOUNT + "/" + ptail if ptail else _PACKAGE_MOUNT)
     return out
 
 
@@ -500,14 +545,13 @@ CONTAINER_ALLOWLIST_ENV = frozenset({
     "HOME",
     "LANG",
     "PYTHONPATH",
+    "JITTEST_CHILD",
     "JITTEST_INSIDE_SANDBOX",
 })
 
 
 def _is_allowed_container_env(k: str) -> bool:
-    if k in CONTAINER_ALLOWLIST_ENV:
-        return True
-    return k.startswith("JITTEST_") and not k.startswith("JITTEST_SIGNING_KEY")
+    return k in CONTAINER_ALLOWLIST_ENV
 
 
 def _wrap_container(
@@ -538,7 +582,7 @@ def _wrap_container(
         "--memory",
         _MEMORY,
         "--tmpfs",
-        "/tmp:rw,exec,nosuid,size=512m",
+        "/tmp:rw,exec,nosuid,nodev,size=512m",
         "-v",
         f"{workdir}:/workspace:rw",
         "-v",
@@ -550,15 +594,7 @@ def _wrap_container(
     ]
 
     # User isolation: fallback to 65534:65534 (nobody:nogroup) when root or on non-POSIX
-    if hasattr(os, "getuid"):
-        uid = os.getuid()
-        gid = os.getgid()
-        if uid == 0:
-            cmd += ["--user", "65534:65534"]
-        else:
-            cmd += ["-u", f"{uid}:{gid}"]
-    else:
-        cmd += ["--user", "65534:65534"]
+    cmd += _container_user_args()
 
     # Filter strictly by allowlist (env-file avoidance & credential protection)
     filtered_env = {k: v for k, v in env.items() if _is_allowed_container_env(k)}
@@ -712,7 +748,8 @@ def load_runtime_image(repo: Path | str, base_rev: str | None) -> tuple[str, lis
         try:
             proc = subprocess.run(
                 ["git", "-C", str(repo), "show", f"{base_rev}:pyproject.toml"],
-                capture_output=True, text=True, errors="replace", timeout=10)
+                capture_output=True, text=True, errors="replace",
+                env=git_env(), timeout=10)
         except (OSError, subprocess.SubprocessError):
             proc = None
         if proc is not None and proc.returncode == 0:

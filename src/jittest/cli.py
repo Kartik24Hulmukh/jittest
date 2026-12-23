@@ -438,7 +438,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"jittest {__version__} doctor")
     check("python >= 3.11", sys.version_info >= (3, 11), sys.version.split()[0])
 
-    git = subprocess.run(["git", "--version"], capture_output=True, text=True, errors="replace")
+    from .diff import git_env
+
+    git = subprocess.run(
+        ["git", "--version"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        env=git_env(),
+        timeout=60,
+    )
     check("git available", git.returncode == 0, git.stdout.strip())
 
     inside = subprocess.run(
@@ -446,6 +455,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         capture_output=True,
         text=True,
         errors="replace",
+        env=git_env(),
+        timeout=60,
     )
     check("inside a git repository", inside.stdout.strip() == "true", str(repo))
 

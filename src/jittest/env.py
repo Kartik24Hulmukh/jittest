@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import discovery
+from .diff import git_env
 from .proc import run_bounded
 
 try:
@@ -440,6 +441,8 @@ def get_commit_cutoff(repo_path: Path, commit_sha: str) -> str:
             text=True,
             errors="replace",
             check=True,
+            env=git_env(),
+            timeout=60,
         )
         return res.stdout.strip()
     except Exception:

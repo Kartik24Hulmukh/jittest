@@ -21,7 +21,7 @@ from ._pipeline_helpers import (
 )
 from .assess import Assessment, parse_assessment
 from .config import Config
-from .diff import GitError, extract_targets, git_diff
+from .diff import GitError, extract_targets, git_diff, git_env
 from .execute import Worktree, differential_check
 from .ledger import Candidate, Ledger
 from .llm import (
@@ -115,7 +115,9 @@ def run(
             import subprocess
             res = subprocess.run(
                 ["git", "-C", str(repo), "merge-base", "--is-ancestor", head, base],
-                capture_output=True
+                capture_output=True,
+                env=git_env(),
+                timeout=60,
             )
             has_py = any(
                 line.startswith("diff --git a/") and line.strip().endswith(".py")
@@ -138,11 +140,11 @@ def run(
 
 
     # Option C (docs/RUNTIME-IMAGES.md): resolve the maintainer-pinned runtime
-    # image before planning. Rule 2 - the base branch decides; Rule 1 - an
-    # unpinned reference is refused loudly and ignored, never run as a tag.
+    # image before planning. Rule 2 - strictly the base branch (or operator
+    # JITTEST_RUNTIME_IMAGE env fallback inside load_runtime_image), never
+    # cfg.runtime_image from HEAD; Rule 1 - an unpinned reference is refused
+    # loudly and ignored, never run as a tag.
     runtime_image, rt_notes = load_runtime_image(repo, base)
-    if not runtime_image and cfg.runtime_image:
-        runtime_image = cfg.runtime_image.strip()
     for note in rt_notes:
         emit(note)
     if runtime_image:
@@ -220,6 +222,7 @@ def run(
                     except BudgetExceeded as exc:
                         report.errors.append(str(exc))
                         emit("budget exhausted, stopping generation")
+                        model_gone = True
                         break
                     except RateLimitedError as exc:
                         report.errors.append(f"rate limited: {exc}")
@@ -337,6 +340,7 @@ def run(
 
                     # Proven catching. Now, and only now, ask whether a human cares.
                     try:
+                        report.model_request_attempts += 1
                         payload = llm.complete_json(
                             P.ASSESSOR_SYSTEM,
                             P.ASSESSOR_USER.format(
@@ -351,7 +355,25 @@ def run(
                             temperature=0.0,
                         )
                         assessment = parse_assessment(payload)
-                    except (LLMError, BudgetExceeded) as exc:
+                    except (ModelUnavailableError, QuotaExhaustedError) as exc:
+                        report.errors.append(f"assessor unavailable: {exc}")
+                        report.diff_status = (
+                            "quota_exhausted"
+                            if isinstance(exc, QuotaExhaustedError)
+                            else "model_unavailable"
+                        )
+                        _bump(report.discarded, report.diff_status)
+                        model_gone = True
+                        assessment = Assessment(
+                            verdict="unclear", confidence=0.0,
+                            summary="assessor did not run; the oracle result stands")
+                    except BudgetExceeded as exc:
+                        report.errors.append(f"assessor unavailable: {exc}")
+                        model_gone = True
+                        assessment = Assessment(
+                            verdict="unclear", confidence=0.0,
+                            summary="assessor did not run; the oracle result stands")
+                    except LLMError as exc:
                         report.errors.append(f"assessor unavailable: {exc}")
                         assessment = Assessment(
                             verdict="unclear", confidence=0.0,

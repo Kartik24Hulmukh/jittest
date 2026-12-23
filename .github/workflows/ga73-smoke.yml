@@ -25,6 +25,7 @@ jobs:
       - name: Resolve official Python digest and build trusted evaluation image
         run: |
           set -euo pipefail
+          # Moving tag used only to build and immediately re-pin by RepoDigests into localhost:5000.
           docker pull python:3.8-slim
           BASE=$(docker image inspect -f '{{index .RepoDigests 0}}' python:3.8-slim)
           echo "$BASE" > ga73-base-image.txt
@@ -67,7 +68,7 @@ jobs:
           JITTEST_SANDBOX: required
           JITTEST_SANDBOX_BACKEND: docker
         run: |
-          docker pull python:3.13-slim
+          docker pull docker.io/library/python@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b
           python scripts/isolation_canaries.py
       - name: Bounded paid real-corpus smoke
         env:

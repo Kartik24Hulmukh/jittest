@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased - harden/jittest-v1-launch (2026-09-19)
+## Unreleased
+
+### Fixed
+- Public verify and Action preplanning now honor maintainer BASE runtime-image
+  pins. Public verify refuses malformed/unpinned image references before
+  provisioning. Missing/unreadable BASE configuration never trusts a HEAD pin;
+  operator environment fallback remains supported. Non-table TOML configuration
+  is handled without crashing the loader. Issue #198 resolved; Option C
+  runtime-image pins report `resolved_versions: None` / `inventory_probed: False`
+  when unprobed.
+- `provision_environment` Option C (`option_c_trusted_image`) no longer reports
+  `resolved_versions: []` for a pinned trusted runtime image it never probed.
+  It now reports `resolved_versions: None`, `inventory_probed: False`, and an
+  `inventory_note` bound to the image digest, propagated into the signed
+  receipt. Closes GA blocker #198 item 2. Readiness fail-closed behavior for
+  declared-but-unverified dependencies is unchanged and now has a direct
+  regression test.
 
 ### perf
 - `proc.run_bounded` waits on `Popen.wait(timeout=)` instead of a 20 ms `poll()`/`time.sleep` loop; child exit wakes the caller immediately and `src/` no longer carries a polling sleep.
@@ -12,14 +28,20 @@
 ### docs
 - `repos.md`: open-source catalog with the integration log; `docs/PREMORTEM-2026-09-19.md`; `docs/evidence/persona-swarm-20260919.json`.
 
-## Unreleased
-
-- Public verify and Action preplanning now honor maintainer BASE runtime-image
-  pins. Public verify refuses malformed/unpinned image references before
-  provisioning. Missing/unreadable BASE configuration never trusts a HEAD pin;
-  operator environment fallback remains supported. Non-table TOML configuration
-  is handled without crashing the loader. Target image inventory and full
-  dependency compatibility remain release blockers (issue #198).
+### Earlier unreleased work (0.3.5 → 0.4.0)
+- **`python -m jittest`** (new `src/jittest/__main__.py`): the module entrypoint now works from a checkout (`PYTHONPATH=src`) and from environments whose scripts directory is not on `PATH`; it shares `cli.main`, so exit codes and refusal semantics are identical to the console script. Covered by `tests/test_module_entrypoint.py`.
+- **Repo-wide lint gate**: `ruff check` in CI now also covers `scripts/`, `eval/`, `run_acceptance_verification.py` and `run_v02_gate.py`. Fixed the 11 findings this surfaced: unused imports (`sys`, `os`, `VerdictClass`, `git_env`), two unclosed manifest file handles (`inspect_control_diffs.py`, `inspect_manifest_rows.py`), an unclosed patch temp file in `scripts/run_instance.py`, and two simplifications.
+- **Observability without telemetry (task 27)**: every `--telemetry-json` line now carries `refusal_code`, `sandbox_backend`, `sandbox_image_digest` and `wall_clock_s`; the report carries `wall_clock_s` and `phases` (`run_total_s`, `oracle_s`). Additive only, local only, never candidate source (`docs/PRIVACY.md`).
+- **Option C runtime-image selection layer (tasks 18-23)**: `[tool.jittest.runtime].image` / `JITTEST_RUNTIME_IMAGE` is now honoured. Rule 1 (`sandbox.validate_image_ref`): unpinned refs are refused as `image_digest_required` and ignored, never run as a tag. Rule 2 (`sandbox.load_runtime_image`): the *base branch* pyproject wins; a head-branch edit is reported and ignored. `plan()` selects the pinned image on docker/podman and records the locally observed `image_digest` (empty = unknown, never trusted). With a pinned image on a container engine, `env.provision_environment` no longer refuses dependency-bearing projects (`provisioning: option_c_trusted_image`, zero host installs); without one the honest `dependency_bearing` refusal stands.
+- **CI `option-c-proof` workflow**: builds `docker/pilot-requests` and runs `scripts/prove_option_c.py` on a real docker daemon, uploading the D9 record as an artifact. First run on PR #179 produced `"status": "RUN", "passed": true` (`docs/evidence/option-c-proof-D9-2026-09-09.json`): the first dependency-bearing candidate executed on a real daemon inside the pinned image with network denied. End-to-end `jittest verify` of a third-party dependency-bearing repo via `[tool.jittest.runtime]` remains the next proof.
+- **CI fix**: `test_get_trust_context_unknown_when_absent` cleared `GITHUB_EVENT_PATH` but not `GITHUB_EVENT_NAME`, so on a real `push` runner it saw `internal`; this single failure had turned the `ci` check red on `main` across all nine matrix cells since #176.
+- **`jittest explain <receipt>`** (new): plain-language rendering of the verdict and the five verification facts with a hint per exit code; `--json` is a stable contract (`explain_version: 1`). `docs/ERRORS.md` is the exit-code table.
+- **`schemas/receipt-2.1.schema.json`** (new): published JSON Schema (draft 2020-12) for receipts; `tests/test_receipt_json_schema.py` asserts it agrees with `receipt.py` and that the negative corpus fails it.
+- **`jittest doctor`** now reports the sandbox backend honestly (`sandbox: NONE ... WILL REFUSE`) instead of staying silent on unconfined machines.
+- **CI `isolation-canaries`** job: executes network/escape/control canaries inside the docker sandbox on every run and fails, never skips, when no backend is usable.
+- **CI `version-drift`** job (`scripts/check_version_drift.py`): 4-way version agreement. It immediately caught `CITATION.cff` at `0.1.0`; fixed to `0.3.5`.
+- **Option C plumbing**: `docker/pilot-requests/Dockerfile` (pinned pytest/requests/Flask runtime) and `scripts/prove_option_c.py`, which records `NOT_RUN` unless a real daemon executed the dependency-bearing candidate. D9 stays OPEN until that record says `RUN`.
+- `docs/PRIVACY.md`, `docs/INTEGRATIONS.md` added.
 
 ## 0.4.2 - 2026-12-21
 
@@ -116,22 +138,6 @@
   (200-400x parallel determinism, refusal storms, digest drift, integrity,
   output-guard) and `tests/test_chaos_resilience.py` (engine explosions at
   every seam, adversarial requirement vectors, mixed honest/evil storms).
-
-## Unreleased
-
-- **`python -m jittest`** (new `src/jittest/__main__.py`): the module entrypoint now works from a checkout (`PYTHONPATH=src`) and from environments whose scripts directory is not on `PATH`; it shares `cli.main`, so exit codes and refusal semantics are identical to the console script. Covered by `tests/test_module_entrypoint.py`.
-- **Repo-wide lint gate**: `ruff check` in CI now also covers `scripts/`, `eval/`, `run_acceptance_verification.py` and `run_v02_gate.py`. Fixed the 11 findings this surfaced: unused imports (`sys`, `os`, `VerdictClass`, `git_env`), two unclosed manifest file handles (`inspect_control_diffs.py`, `inspect_manifest_rows.py`), an unclosed patch temp file in `scripts/run_instance.py`, and two simplifications.
-- **Observability without telemetry (task 27)**: every `--telemetry-json` line now carries `refusal_code`, `sandbox_backend`, `sandbox_image_digest` and `wall_clock_s`; the report carries `wall_clock_s` and `phases` (`run_total_s`, `oracle_s`). Additive only, local only, never candidate source (`docs/PRIVACY.md`).
-- **Option C runtime-image selection layer (tasks 18-23)**: `[tool.jittest.runtime].image` / `JITTEST_RUNTIME_IMAGE` is now honoured. Rule 1 (`sandbox.validate_image_ref`): unpinned refs are refused as `image_digest_required` and ignored, never run as a tag. Rule 2 (`sandbox.load_runtime_image`): the *base branch* pyproject wins; a head-branch edit is reported and ignored. `plan()` selects the pinned image on docker/podman and records the locally observed `image_digest` (empty = unknown, never trusted). With a pinned image on a container engine, `env.provision_environment` no longer refuses dependency-bearing projects (`provisioning: option_c_trusted_image`, zero host installs); without one the honest `dependency_bearing` refusal stands.
-- **CI `option-c-proof` workflow**: builds `docker/pilot-requests` and runs `scripts/prove_option_c.py` on a real docker daemon, uploading the D9 record as an artifact. First run on PR #179 produced `"status": "RUN", "passed": true` (`docs/evidence/option-c-proof-D9-2026-09-09.json`): the first dependency-bearing candidate executed on a real daemon inside the pinned image with network denied. End-to-end `jittest verify` of a third-party dependency-bearing repo via `[tool.jittest.runtime]` remains the next proof.
-- **CI fix**: `test_get_trust_context_unknown_when_absent` cleared `GITHUB_EVENT_PATH` but not `GITHUB_EVENT_NAME`, so on a real `push` runner it saw `internal`; this single failure had turned the `ci` check red on `main` across all nine matrix cells since #176.
-- **`jittest explain <receipt>`** (new): plain-language rendering of the verdict and the five verification facts with a hint per exit code; `--json` is a stable contract (`explain_version: 1`). `docs/ERRORS.md` is the exit-code table.
-- **`schemas/receipt-2.1.schema.json`** (new): published JSON Schema (draft 2020-12) for receipts; `tests/test_receipt_json_schema.py` asserts it agrees with `receipt.py` and that the negative corpus fails it.
-- **`jittest doctor`** now reports the sandbox backend honestly (`sandbox: NONE ... WILL REFUSE`) instead of staying silent on unconfined machines.
-- **CI `isolation-canaries`** job: executes network/escape/control canaries inside the docker sandbox on every run and fails, never skips, when no backend is usable.
-- **CI `version-drift`** job (`scripts/check_version_drift.py`): 4-way version agreement. It immediately caught `CITATION.cff` at `0.1.0`; fixed to `0.3.5`.
-- **Option C plumbing**: `docker/pilot-requests/Dockerfile` (pinned pytest/requests/Flask runtime) and `scripts/prove_option_c.py`, which records `NOT_RUN` unless a real daemon executed the dependency-bearing candidate. D9 stays OPEN until that record says `RUN`.
-- `docs/PRIVACY.md`, `docs/INTEGRATIONS.md` added.
 
 ## 0.3.5 - 2026-08-21
 
@@ -362,17 +368,6 @@ Test suite: 712 passing.
 - `Outcome` restored to `StrEnum` with 4 regression tests.
 - Canonical Apache-2.0 licence; GitHub now detects `spdx_id: Apache-2.0`.
 - Ruff compliance: 7 errors fixed, no per-file-ignores, no noqa.
-
-## [Unreleased]
-
-### Fixed
-- `provision_environment` Option C (`option_c_trusted_image`) no longer reports
-  `resolved_versions: []` for a pinned trusted runtime image it never probed.
-  It now reports `resolved_versions: None`, `inventory_probed: False`, and an
-  `inventory_note` bound to the image digest, propagated into the signed
-  receipt. Closes GA blocker #198 item 2. Readiness fail-closed behavior for
-  declared-but-unverified dependencies is unchanged and now has a direct
-  regression test.
 
 ## [0.2.0] - 2026-07-25
 

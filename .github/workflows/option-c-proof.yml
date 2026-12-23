@@ -59,6 +59,7 @@ jobs:
           PYTHONPATH: src
         run: |
           python -m pip install pytest pytest-timeout
+          # Note: moving tag retained here because test_timeout_child_spawner_cleaned_up references 'python:3.13-slim' directly.
           docker pull python:3.13-slim
           python -m pytest tests/test_sandbox_adversarial.py::test_timeout_child_spawner_cleaned_up --timeout=90 --junitxml=descendant-cleanup.xml
           python - <<'PY'
