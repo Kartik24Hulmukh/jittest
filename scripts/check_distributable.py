@@ -29,6 +29,12 @@ def reconcile(wheel: Path, root: Path = ROOT) -> dict[str, str]:
         for p in (root / "src/jittest").rglob("*")
         if p.is_file() and IDENTITY.is_build_input(p.relative_to(root).as_posix())
     }
+    if (root / "schemas").is_dir():
+        source.update({
+            "jittest/schemas/" + p.relative_to(root / "schemas").as_posix(): p.read_bytes()
+            for p in (root / "schemas").rglob("*")
+            if p.is_file() and IDENTITY.is_build_input(p.relative_to(root).as_posix())
+        })
     with zipfile.ZipFile(wheel) as archive:
         packaged = {n: archive.read(n) for n in archive.namelist()
                     if n.startswith("jittest/") and not n.endswith("/")
@@ -63,6 +69,15 @@ def reconcile_sdist(sdist: Path, wheel: Path) -> dict:
             if len(parts) >= 4 and parts[1:3] == ("src", "jittest") and member.isfile():
                 name = "/".join(parts[2:])
                 if IDENTITY.is_build_input(relative) or name == "jittest/_build_provenance.json":
+                    if name in sources:
+                        raise ValueError("duplicate source archive member")
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise ValueError("missing source archive package input")
+                    sources[name] = stream.read()
+            elif len(parts) >= 3 and parts[1] == "schemas" and member.isfile():
+                name = "jittest/" + relative
+                if IDENTITY.is_build_input(relative):
                     if name in sources:
                         raise ValueError("duplicate source archive member")
                     stream = archive.extractfile(member)

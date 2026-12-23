@@ -1,0 +1,63 @@
+rules:
+  - id: jittest-subprocess-git-missing-env
+    languages: [python]
+    severity: ERROR
+    message: >
+      git subprocess calls must pass env=git_env() so host GIT_DIR/GIT_WORK_TREE
+      or global config cannot hijack repository identity.
+    paths:
+      include:
+        - "**/src/jittest/**/*.py"
+      exclude:
+        - "**/src/jittest/diff.py"
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(["git", ...], ...)
+          - pattern: subprocess.check_output(["git", ...], ...)
+          - pattern: subprocess.check_call(["git", ...], ...)
+      - pattern-not: subprocess.run(["git", ...], ..., env=..., ...)
+      - pattern-not: subprocess.check_output(["git", ...], ..., env=..., ...)
+      - pattern-not: subprocess.check_call(["git", ...], ..., env=..., ...)
+
+  - id: jittest-no-cross-provider-key-fallback
+    languages: [python]
+    severity: ERROR
+    message: >
+      Provider API key lookup must not silently fall back to ANTHROPIC_API_KEY
+      or OPENAI_API_KEY for non-Anthropic/non-OpenAI providers or custom bases.
+    paths:
+      include:
+        - "**/src/jittest/llm.py"
+    patterns:
+      - pattern-inside: |
+          def _find_key(...):
+              ...
+      - pattern-either:
+          - pattern: os.getenv("ANTHROPIC_API_KEY")
+          - pattern: os.getenv("OPENAI_API_KEY")
+
+  - id: jittest-unredacted-repo-path
+    languages: [python]
+    severity: ERROR
+    message: >
+      Receipt provenance.repo_path must pass through redact_paths(...) so home
+      directories (/home/<user>, /Users/<user>, C:/Users/<user>) are scrubbed.
+    paths:
+      include:
+        - "**/src/jittest/verify.py"
+    patterns:
+      - pattern-either:
+          - pattern: '{"repo_path": str($X)}'
+          - pattern: '{"repo_path": $X.replace(...)}'
+      - pattern-not: '{"repo_path": redact_paths(...)}'
+
+  - id: jittest-workflow-moving-docker-tag
+    languages: [yaml]
+    severity: ERROR
+    message: >
+      Workflow container image pulls must be pinned by immutable @sha256 digest,
+      not a moving tag such as python:3.13-slim or :latest.
+    paths:
+      include:
+        - "**/.github/workflows/*.yml"
+    pattern-regex: 'docker\s+pull\s+(?!\$)[^\s@]+:(?!.*@sha256:[0-9a-f]{64})[^\s]+'

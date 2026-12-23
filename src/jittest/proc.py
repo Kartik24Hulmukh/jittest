@@ -135,7 +135,7 @@ def kill_process_tree(proc: subprocess.Popen[Any], grace: float = 1.0) -> None:
     bounded wait is not a guarantee about scheduling on an overloaded host.
     """
     _reap_killers()
-    if os.name == "nt":
+    if sys.platform == "win32":
         if proc.poll() is None:
             try:
                 helper = subprocess.Popen(

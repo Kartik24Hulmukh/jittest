@@ -29,10 +29,19 @@ the accidental disclosures, which are the ones that actually happen.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
-__all__ = ["redact", "MASK"]
+__all__ = ["redact", "redact_paths", "MASK", "USER_DIR_MASK"]
 
 MASK = "[redacted by jittest]"
+USER_DIR_MASK = "<USER_DIR>"
+
+_WIN_USER_DIR = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z]:[/\\](?:[Uu]sers|home)[/\\][^/\\:\s\"'<>,;)\]]+"
+)
+_POSIX_USER_DIR = re.compile(
+    r"(?<![A-Za-z0-9_.-])/(?:home|[Uu]sers)/[^/\\:\s\"'<>,;)\]]+"
+)
 
 # Vendor-specific formats first. These are unambiguous: the prefix is issued by
 # the vendor and means "this is a credential", so matching them is not a guess.
@@ -125,4 +134,28 @@ def redact(text: str) -> str:
     out = _BEARER.sub(lambda m: f"{m.group(1)} {MASK}", out)
     out = _URL_CREDS.sub(lambda m: f"://{m.group(1)}:{MASK}@", out)
     out = _ASSIGNMENT.sub(lambda m: f"{m.group('prefix')}{MASK}", out)
+    return out
+
+
+def redact_paths(text: str) -> str:
+    """Replace home-directory paths with <USER_DIR> without touching URLs."""
+    if not text:
+        return text
+    out = text
+    try:
+        home = str(Path.home())
+    except (RuntimeError, OSError):
+        home = ""
+    if home and len(home) > 3:
+        for variant in dict.fromkeys((home, home.replace("\\", "/"), home.replace("/", "\\"))):
+            if not variant:
+                continue
+            pat = re.compile(
+                r"(?<![A-Za-z0-9_.-])"
+                + re.escape(variant)
+                + r"(?=$|[/\\:\s\"'<>,;)\]])"
+            )
+            out = pat.sub(USER_DIR_MASK, out)
+    out = _WIN_USER_DIR.sub(USER_DIR_MASK, out)
+    out = _POSIX_USER_DIR.sub(USER_DIR_MASK, out)
     return out

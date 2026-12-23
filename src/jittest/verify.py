@@ -53,6 +53,7 @@ from .execute import (
 from .execution_paths import contained_execution_path, relative_execution_path
 from .github import fetch_pr_base_head
 from .receipt import get_repo_canonical, sign_evidence
+from .redact import redact_paths
 from .results import AttemptCensus
 from .sandbox import SandboxPlan, SandboxUnavailable, load_runtime_image, validate_image_ref
 from .sandbox import plan as plan_sandbox
@@ -388,7 +389,7 @@ def make_refusal_receipt(
         "interpreter_version": None,
         "resolved_versions": None,
         "provenance": {
-            "repo_path": re.sub(r"^[a-zA-Z]:/[Uu]sers/[^/]+", "<USER_DIR>", str(repo).replace("\\", "/")),
+            "repo_path": redact_paths(str(repo).replace("\\", "/")),
             "repo_canonical": repo_canonical,
             "base_sha": resolved_base,
             "head_sha": resolved_head,
@@ -1349,14 +1350,19 @@ def _verify_test(
     catch_direction = catch_direction_for(verdict_class)
     exit_code = exit_code_for(verdict_class)
 
-    base_env_dict = {
-        k: str(v).replace("\\", "/") if isinstance(v, (str, Path)) else v
-        for k, v in (base_env_info or {}).items()
-    }
-    head_env_dict = {
-        k: str(v).replace("\\", "/") if isinstance(v, (str, Path)) else v
-        for k, v in (head_env_info or {}).items()
-    }
+    def _redact_value(val: Any) -> Any:
+        if isinstance(val, (str, Path)):
+            return redact_paths(str(val).replace("\\", "/"))
+        if isinstance(val, dict):
+            return {dk: _redact_value(dv) for dk, dv in val.items()}
+        if isinstance(val, list):
+            return [_redact_value(item) for item in val]
+        if isinstance(val, tuple):
+            return tuple(_redact_value(item) for item in val)
+        return val
+
+    base_env_dict = {k: _redact_value(v) for k, v in (base_env_info or {}).items()}
+    head_env_dict = {k: _redact_value(v) for k, v in (head_env_info or {}).items()}
 
     base_exec_dict = {
         "outcome": base_run.outcome.name if base_run else "NOTRUN",
@@ -1393,7 +1399,7 @@ def _verify_test(
         "inventory_probed": (base_env_info.get("inventory_probed") if base_env_info and "inventory_probed" in base_env_info else None),
         "inventory_note": (base_env_info.get("inventory_note") if base_env_info else None),
         "provenance": {
-            "repo_path": re.sub(r"^[a-zA-Z]:/[Uu]sers/[^/]+", "<USER_DIR>", str(repo_path).replace("\\", "/")),
+            "repo_path": redact_paths(str(repo_path).replace("\\", "/")),
             "repo_canonical": get_repo_canonical(repo_path),
             "base_sha": resolved_base,
             "head_sha": resolved_head,
@@ -1441,11 +1447,12 @@ def _verify_test(
             err_msgs.append(f"base: {base_err}")
         if head_err:
             err_msgs.append(f"head: {head_err}")
-        evidence_dict["error"] = "; ".join(err_msgs)
+        evidence_dict["error"] = redact_paths("; ".join(err_msgs))
 
     if _census is not None:
+        redacted_artifact = redact_paths(str(output_path).replace("\\", "/")) if output_path else None
         _census.finish_candidate(0, disposition=evidence_dict["disposition"], phases=phase_records,
-                                 artifact=str(output_path) if output_path else None)
+                                 artifact=redacted_artifact)
         evidence_dict["attempt_census"] = _census.finish()
 
     # Cryptographically sign the evidence dictionary with Ed25519 key

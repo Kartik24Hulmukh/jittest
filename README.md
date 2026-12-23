@@ -21,7 +21,12 @@ developer fatigue is the category's documented failure mode). Attestation
 tools sign envelopes: they prove a receipt wasn't edited, not that the claim
 inside it is true.
 
-`jittest verify` executes the selected test on both revisions. `verify-receipt` checks the signed record offline; it does not rerun the tests or prove full correctness.
+jittest covers **two complementary workflows**, both backed by the same deterministic execution oracle:
+
+1. **Zero-LLM verifier (`jittest verify` / GitHub Action)** — for test-bearing or agent-claimed-fix PRs. Executes the selected test on both base and head revisions in isolated environments and signs the verdict with Ed25519. Zero LLM calls, `$0.00`.
+2. **Hybrid PR generator (`jittest run`)** — for general code PRs without an accompanying test. An LLM proposes candidate regression tests and an assessor filters `intended_change` noise, while a deterministic container oracle (`pass` on base, `fail` on head = `catching`) decides every behavioral verdict.
+
+`verify-receipt` checks the signed record offline; it does not rerun the tests or prove full correctness.
 
 ## What it does
 
@@ -76,6 +81,16 @@ Full per-row data, disposition tally, and recompute commands:
 Four-quadrant signed proofs: [`docs/evidence/quadrants/`](docs/evidence/quadrants/).
 End-to-end run on a real public PR (pallets/flask#6133):
 [`docs/evidence/pr/`](docs/evidence/pr/).
+
+### Hybrid generator (`jittest run`) — `ga73-smoke` & earlier pilot caveats
+
+Latest `ga73-smoke` artifact (`39e07bf3`, `melious/glm-5.3-flash`, `pallets/click` + 25 BugsInPy bugs; **`ga_ready: false`, `collection_qualified: false`, independent blind adjudication pending**):
+
+- **Bug arm:** `25/25` attempted and measured, **`17/25` (`68%`)** mechanical catch rate, **`12/25` (`48%`)** surfaced reports, **`$0.003`/bug** observed, `0` `head_uncollectable`.
+- **Click FP arm (below 80% completion gate — rate withheld):** `prs_attempted = 40` (`14` screened out separately as non-Python-eligible), `prs_analysed = 29` (**`completion_rate = 0.725 < 0.80`**). `11` PRs were unmeasured (`7` `below_risk_threshold`, `4` `no_targets_after_ranking`). Distinct from those `11` unmeasured PRs, `12` analysed PRs produced `16` catching candidates: the assessor suppressed `15/16` across **`11` other PRs** as `intended_change` and surfaced **`1` report** (`dbf4d14c → bc36cd1a`, `pallets/click#3493`, manually adjudicated `intended_change`).
+- **One-sided 95% Clopper-Pearson upper bounds (BOUND_NOTE — never quote a point estimate alone):** **`15.34%`** on the raw surfaced rate (`1/29`), or **`9.81%`** if `0/29` pending blind adjudication of the `11` suppressed catching PRs.
+
+The earlier committed `docs/evidence/ga73-20260930/` pilot (`25` attempted / `22` model-measured, `16/25 = 64%` mechanical catches, `12/25 = 48%` surfaced; `40/40` Click PRs measured, `0` reports, `16` catching candidates on `11` PRs suppressed, `7.22%` exact one-sided 95% upper bound) is a separate historical cohort; see [`docs/evidence/ga73-reanalysis-20260930/README.md`](docs/evidence/ga73-reanalysis-20260930/README.md).
 
 ## Origin
 
@@ -132,10 +147,7 @@ The first recommended confined path is Linux CI with a working Docker/Podman bac
 - **Release status**: The published package on PyPI is `0.4.1` (`v0.4.1` = `ef08ddbc`). `main` is ahead of it and unreleased; see [docs/RELEASE-ARTIFACTS.md](docs/RELEASE-ARTIFACTS.md) for the verified source-to-artifact mapping and what is not yet shipped.
 - Historical environment decay is real: on older revisions jittest will
   often refuse (`inconclusive`) rather than guess. That is the feature.
-- This release line is the **verifier**. The original generation pipeline
-  (`jittest run`) still ships for research completeness; it was measured
-  honestly against a frozen cohort and produced a valid
-  null — twice — and is not the product's claim. The product is the verifier.
+- **Two lanes, one oracle**: `jittest verify` (zero-LLM, signed receipts for test-bearing / agent-claimed-fix PRs) is ready for advisory pilot use. `jittest run` (hybrid LLM generation + semantic assessor + deterministic container oracle) remains **`ga_ready: false`** pending blind human adjudication of suppressed candidates and an `>= 80%` FP-arm completion rate.
 
 ## Prior Art & Citations
 

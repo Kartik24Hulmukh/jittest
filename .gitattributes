@@ -1,6 +1,8 @@
-# Signed/forensic artifacts must survive checkout byte-for-byte.
-docs/evidence/** -text
-# Deterministic analysis-code hashes and packaged source on every platform.
+# Deterministic analysis-code hashes, docs, and packaged source on every platform.
 *.py text eol=lf
 *.yml text eol=lf
 *.toml text eol=lf
+*.md text eol=lf
+LICENSE text eol=lf
+# Signed/forensic artifacts must survive checkout byte-for-byte.
+docs/evidence/** -text

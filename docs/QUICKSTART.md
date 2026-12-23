@@ -78,7 +78,6 @@ jobs:
         with:
           sandbox-mode: "required"
           policy: "advisory"
-          budget: "1.00"
           output-dir: "jittest-evidence"
 ```
 

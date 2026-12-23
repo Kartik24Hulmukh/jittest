@@ -16,12 +16,13 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .diff import git_env
 from .github import fetch_pr_base_head, upsert_pr_comment
 from .receipt import get_repo_canonical, verify_receipt
+from .redact import redact_paths
 from .results import AttemptCensus
 from .sandbox import SandboxPlan, SandboxUnavailable, load_runtime_image, validate_image_ref
 from .sandbox import plan as plan_sandbox
@@ -46,20 +47,41 @@ REFUSAL_DISPOSITIONS = {
     "TIMEOUT",
     "file_not_found",
     "base_reproduction_failed",
+    "refused_invalid_receipt",
 }
 
 
 def is_test_file(path_str: str) -> bool:
-    p = Path(path_str)
-    if p.suffix != ".py":
+    posix = PurePosixPath(path_str.replace("\\", "/"))
+    if posix.suffix != ".py":
         return False
-    name = p.name
-    return (
-        name.startswith("test_")
-        or name.endswith("_test.py")
-        or "tests/" in path_str
-        or "tests\\" in path_str
-    )
+    name = posix.name
+    if name.startswith("test_") or name.endswith("_test.py"):
+        return True
+    parent_parts = [seg.lower() for seg in posix.parts[:-1]]
+    if not parent_parts or parent_parts[0] in ("docs", "doc"):
+        return False
+    return "tests" in parent_parts
+
+
+def _is_deleted_in_diff(repo_path: Path, base_sha: str, head_sha: str, rel_path: str) -> bool:
+    """Return True iff rel_path was deleted between base_sha and head_sha."""
+    try:
+        res = subprocess.run(
+            [
+                "git", "-C", str(repo_path), "diff",
+                "--name-only", "--diff-filter=D", "-z", f"{base_sha}..{head_sha}",
+            ],
+            capture_output=True, check=True, env=git_env(), timeout=30,
+        )
+        deleted = {
+            name.decode("utf-8", errors="strict")
+            for name in res.stdout.split(b"\0")
+            if name
+        }
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return rel_path in deleted
 
 
 def get_changed_files(repo_path: Path, base_sha: str, head_sha: str) -> list[str]:
@@ -316,9 +338,14 @@ def _run_action(
     except SandboxUnavailable:
         sbx_plan = SandboxPlan(backend="none", mode=sbx_mode)
 
-    if trust in ("fork", "unknown") and getattr(sbx_plan, "backend", "none") == "none":
+    if (trust in ("fork", "unknown") or sbx_mode == "required") and getattr(sbx_plan, "backend", "none") == "none":
+        context_note = (
+            f"untrusted {trust} PR context"
+            if trust in ("fork", "unknown")
+            else "sandbox-mode='required'"
+        )
         print(
-            f"::error::jittest verify: sandbox backend unavailable for untrusted {trust} PR context; refused execution",
+            f"::error::jittest verify: sandbox backend unavailable for {context_note}; refused execution",
             file=sys.stderr,
         )
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -331,7 +358,7 @@ def _run_action(
             out_artifact = out_dir / f"evidence-{test_path.stem}-{path_digest}.json"
             ref_obj = RefusalReason(
                 code="sandbox_unavailable",
-                message=f"isolation required for untrusted {trust} context but no backend is available",
+                message=f"isolation required for {context_note} but no backend is available",
                 phase="plan",
             )
             refusal_written = False
@@ -352,10 +379,13 @@ def _run_action(
                 "disposition": "refused_sandbox_unavailable",
                 "proven_catch": False,
                 "wall_clock_s": 0.0,
-                "artifact": str(out_artifact),
+                "artifact": str(out_artifact) if refusal_written else "",
             })
-            _census.finish_candidate(candidate_index, disposition="refused_sandbox_unavailable",
-                                     artifact=str(out_artifact) if refusal_written else None)
+            _census.finish_candidate(
+                candidate_index,
+                disposition="refused_sandbox_unavailable",
+                artifact=redact_paths(str(out_artifact).replace("\\", "/")) if refusal_written else None,
+            )
 
         table_lines = [
             "<!-- jittest-report -->",
@@ -363,7 +393,7 @@ def _run_action(
             "",
             "**REFUSED: Isolation Required but Unavailable**",
             "",
-            f"Untrusted `{trust}` PR execution requires an isolation backend (docker, podman, or bubblewrap). None was available on this runner.",
+            f"Execution ({context_note}) requires an isolation backend (docker, podman, or bubblewrap). None was available on this runner.",
             "",
             "| Changed Test File | Base SHA | Head SHA | Verdict | Disposition | Duration | Artifact |",
             "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
@@ -386,6 +416,7 @@ def _run_action(
     def _verify_candidate(test_rel: str) -> dict[str, Any]:
         test_path = repo / test_rel
         if not test_path.exists():
+            deleted_in_diff = _is_deleted_in_diff(repo, base_sha, head_sha, test_rel)
             return {
                 "file": test_rel,
                 "verdict": VerdictClass.INCONCLUSIVE,
@@ -393,6 +424,7 @@ def _run_action(
                 "proven_catch": False,
                 "wall_clock_s": 0.0,
                 "artifact": "",
+                "_deleted_in_diff": deleted_in_diff,
             }
 
         posix_rel = Path(test_rel).as_posix()
@@ -415,6 +447,7 @@ def _run_action(
                 evidence, expected_base=base_sha, expected_head=head_sha,
                 expected_test_sha256=hashlib.sha256(test_path.read_bytes()).hexdigest(),
                 expected_repo=get_repo_canonical(repo),
+                require_confined=(sbx_mode == "required"),
             )
             if evidence.get("schema_version") != "2.1" or not accepted.valid:
                 logger.error("Producer receipt rejected by independent consumer verification for %s", test_rel)
@@ -453,13 +486,34 @@ def _run_action(
             }
         except SandboxUnavailable as exc:
             logger.error("Sandbox isolation required but unavailable: %s", exc)
+            ref_obj = RefusalReason(
+                code="sandbox_unavailable",
+                message="sandbox isolation required but unavailable",
+                phase="plan",
+            )
+            refusal_written = False
+            try:
+                make_refusal_receipt(
+                    repo_path=repo,
+                    base_ref=base_sha,
+                    head_ref=head_sha,
+                    test_file_path=test_path,
+                    refusal=ref_obj,
+                    sbx_plan=SandboxPlan(backend="none", mode=sbx_mode),
+                    output_path=out_artifact,
+                    verification_phases=[{"phase": "plan", "refused": True}],
+                )
+                refusal_written = True
+            except Exception as receipt_exc:
+                _census.event("refusal_receipt_exception", error_type=type(receipt_exc).__name__)
             return {
                 "file": test_rel,
                 "verdict": VerdictClass.INCONCLUSIVE,
-                "disposition": "SANDBOX_UNAVAILABLE",
+                "disposition": "refused_sandbox_unavailable",
                 "proven_catch": False,
                 "wall_clock_s": 0.0,
-                "artifact": "",
+                "artifact": str(out_artifact) if refusal_written else "",
+                "_census_phases": [{"phase": "plan", "refused": True}],
             }
         except Exception as exc:
             _census.event("verification_exception", selector=test_rel, error_type=type(exc).__name__)
@@ -481,14 +535,20 @@ def _run_action(
         if artifact:
             with contextlib.suppress(OSError, ValueError, TypeError):
                 phases = json.loads(Path(artifact).read_text(encoding="utf-8")).get("verification_phases", [])
-        _census.finish_candidate(index, disposition=result.get("_census_disposition", result["disposition"]), phases=phases,
-                                 artifact=artifact if artifact and Path(artifact).is_file() else None)
+        _census.finish_candidate(
+            index,
+            disposition=result.get("_census_disposition", result["disposition"]),
+            phases=phases,
+            artifact=redact_paths(str(artifact).replace("\\", "/")) if artifact and Path(artifact).is_file() else None,
+        )
         return result
 
     results = [_verify_one(index, t) for index, t in enumerate(changed_tests)]
 
     refusal_tests: list[dict[str, Any]] = [
-        r for r in results if r["disposition"] in REFUSAL_DISPOSITIONS or r["verdict"] == VerdictClass.INCONCLUSIVE
+        r for r in results
+        if not r.get("_deleted_in_diff")
+        and (r["disposition"] in REFUSAL_DISPOSITIONS or r["verdict"] == VerdictClass.INCONCLUSIVE)
     ]
     pc_count = sum(1 for r in results if r["proven_catch"])
 

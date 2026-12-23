@@ -277,7 +277,7 @@ def probe_backend(backend: str, image: str = DEFAULT_IMAGE) -> tuple[bool, str]:
 
 
 def _container_user_args() -> list[str]:
-    if hasattr(os, "getuid"):
+    if sys.platform != "win32":
         uid = os.getuid()
         gid = os.getgid()
         if uid == 0:

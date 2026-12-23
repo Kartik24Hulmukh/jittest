@@ -39,6 +39,8 @@ def derive_seed(seed: int, index: int, tag: str = "") -> int:
 
 
 def rss_kb() -> int:
+    if sys.platform == "win32":
+        return -1  # unavailable on Windows; never represent as measured zero
     try:
         import resource
     except ImportError:

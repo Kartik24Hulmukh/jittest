@@ -676,12 +676,28 @@ def _kill_tree(
             if chk.stdout.strip():
                 subprocess.run([backend, "rm", "-f", container_name], capture_output=True, timeout=10)
 
+    if sys.platform == "win32":
+        killed_tree = False
+        if proc.poll() is None:
+            try:
+                res = subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+                killed_tree = res.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                killed_tree = False
+        if not killed_tree:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        return
+
     try:
-        if hasattr(os, "killpg") and hasattr(os, "getpgid"):
-            # SIGKILL does not exist on Windows; the group path is POSIX-only,
-            # but stay defensive so a stub platform degrades instead of raising.
-            os.killpg(os.getpgid(proc.pid), getattr(signal, "SIGKILL", signal.SIGTERM))
-            return
+        os.killpg(os.getpgid(proc.pid), getattr(signal, "SIGKILL", signal.SIGTERM))
+        return
     except OSError:
         # Covers ProcessLookupError: the group is already gone, which is the
         # outcome we wanted anyway.

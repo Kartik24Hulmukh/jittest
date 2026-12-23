@@ -83,7 +83,7 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="jittest",
-        description="Generate tests that FAIL on your pull request and PASS on main.",
+        description="Differential test-execution gate with Ed25519-signed receipts (zero-LLM verify + optional hybrid generator).",
     )
     parser.add_argument("--version", action="version", version=f"jittest {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -467,13 +467,30 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print("         pytest is not importable here, so the oracle will use the")
         print("         stdlib fallback, which does not support fixtures.")
 
-    has_key = any(os.getenv(k) for k in ("JITTEST_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"))
-    print(
-        f"  [{'ok  ' if has_key else 'warn'}] model API key "
-        f"{'found' if has_key else 'NOT found - only --dry-run will work'}"
-    )
-    if not has_key:
-        print("         `jittest oracles` needs no key and no network; it works now.")
+    from .llm import HTTPLLM, _normalize_provider_env_var
+
+    provider, _, model_name_part = cfg.model.partition("/")
+    if not model_name_part:
+        provider = "anthropic" if "claude" in cfg.model else "openai"
+    provider_var = _normalize_provider_env_var(provider)
+    explicit_base = os.getenv("JITTEST_API_BASE")
+    key_candidates = ["JITTEST_API_KEY", *([provider_var] if provider_var else [])]
+    try:
+        has_key = bool(HTTPLLM._find_key(provider, explicit_base=explicit_base))
+        api_base_error = ""
+    except LLMError as exc:
+        has_key = False
+        api_base_error = str(exc)
+    if api_base_error:
+        print(f"  [FAIL] model API base invalid - {api_base_error}")
+    else:
+        checked = ", ".join(key_candidates)
+        print(
+            f"  [{'ok  ' if has_key else 'warn'}] model API key ({checked}) "
+            f"{'found' if has_key else 'NOT found - only --dry-run will work'}"
+        )
+        if not has_key:
+            print("         `jittest oracles` and `jittest verify` need no key; they work now.")
 
     # Check whether the configured model has known pricing.
     from .llm import price_for
