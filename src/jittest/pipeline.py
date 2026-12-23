@@ -113,12 +113,21 @@ def run(
                 f"Lower `risk_threshold` to widen the net.")
         elif not all_targets:
             import subprocess
-            res = subprocess.run(
-                ["git", "-C", str(repo), "merge-base", "--is-ancestor", head, base],
-                capture_output=True,
-                env=git_env(),
-                timeout=60,
-            )
+            try:
+                res = subprocess.run(
+                    ["git", "-C", str(repo), "merge-base", "--is-ancestor", head, base],
+                    capture_output=True,
+                    env=git_env(),
+                    timeout=60,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                report.diff_status = "git_failed"
+                report.errors.append(f"git merge-base failed: {exc}")
+                report.model_requests = llm.usage.calls
+                report.duration_s = time.time() - started
+                report.wall_clock_s = report.duration_s
+                report.phases["run_total_s"] = report.duration_s
+                return report
             has_py = any(
                 line.startswith("diff --git a/") and line.strip().endswith(".py")
                 for line in diff_text.splitlines()

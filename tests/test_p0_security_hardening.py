@@ -147,6 +147,48 @@ class TestLLMSecurityHardening(unittest.TestCase):
             llm.complete("sys", "usr")
         self.assertIn("JITTEST_CANDIDATES", str(ctx.exception))
 
+    def test_builtin_provider_keys_not_forwarded_to_custom_hosts_or_wrong_paths(self):
+        os.environ["MELIOUS_API_KEY"] = "mel-secret"
+        os.environ["DEEPSEEK_API_KEY"] = "ds-secret"
+        os.environ["ANTHROPIC_API_KEY"] = "ant-secret"
+        os.environ["JITTEST_API_BASE"] = "https://gateway.example/v1"
+        for model in ("melious/glm-5.3", "deepseek/deepseek-chat"):
+            with self.subTest(model=model), self.assertRaises(LLMError):
+                HTTPLLM(model)
+        # Same host but wrong path prefix must not be treated as direct provider.
+        os.environ["JITTEST_API_BASE"] = "https://api.anthropic.com/other/v1"
+        with self.assertRaises(LLMError):
+            HTTPLLM("anthropic/claude-sonnet-4-5")
+        # Whitespace-only JITTEST_API_KEY is ignored; valid key is stripped.
+        os.environ["JITTEST_API_BASE"] = "https://api.melious.ai/v1"
+        os.environ["JITTEST_API_KEY"] = "   "
+        self.assertEqual(HTTPLLM("melious/glm-5.3").api_key, "mel-secret")
+        os.environ["JITTEST_API_KEY"] = "  trimmed-key\n"
+        self.assertEqual(HTTPLLM("melious/glm-5.3").api_key, "trimmed-key")
+
+    def test_malformed_api_base_components_raise_llm_error(self):
+        os.environ["JITTEST_API_KEY"] = "k"
+        for bad in (
+            "https://gateway.example:notaport/v1",
+            "https://gateway.example:0/v1",
+            "https://gateway.example/v1?x=1",
+            "https://gateway.example/v1#frag",
+            "https://user:pass@gateway.example/v1",
+            "http://localhost\\@evil.example/v1",
+        ):
+            os.environ["JITTEST_API_BASE"] = bad
+            with self.subTest(base=bad), self.assertRaises(LLMError):
+                HTTPLLM("openai/gpt-4.1")
+
+    def test_https_localhost_uses_openai_wire_for_anthropic_model(self):
+        os.environ["JITTEST_API_KEY"] = "gw-key"
+        os.environ["JITTEST_API_BASE"] = "https://localhost:8443/v1"
+        llm = HTTPLLM("anthropic/claude-sonnet-4-5")
+        self.assertFalse(llm._use_anthropic_wire)
+        os.environ["JITTEST_API_BASE"] = "http://127.0.0.1:8080/v1"
+        llm_http = HTTPLLM("anthropic/claude-sonnet-4-5")
+        self.assertTrue(llm_http._use_anthropic_wire)
+
 
 class TestModeBAndPipelineHardening(unittest.TestCase):
     def test_load_config_ignores_untrusted_head_sandbox_and_runtime_settings(self):
@@ -301,6 +343,45 @@ class TestSandboxAndGitEnvHardening(unittest.TestCase):
         self.assertIn("env", sub.call_args.kwargs)
         self.assertEqual(sub.call_args.kwargs.get("timeout"), 60)
 
+    def test_container_paths_reject_traversal_and_handle_mixed_slashes(self):
+        wt = Path("/tmp/wt")
+        argv = [
+            "python",
+            "/tmp/wt/test_a.py",
+            "/tmp/wt/../wt2/x.py",
+            "\\tmp\\wt\\sub\\test_b.py",
+            "--junitxml=/tmp/wt/../wt2/r.xml",
+        ]
+        out = S._container_paths(argv, wt)
+        self.assertEqual(out[1], "/workspace/test_a.py")
+        self.assertEqual(out[2], "/tmp/wt/../wt2/x.py")
+        self.assertEqual(out[3], "/workspace/sub/test_b.py")
+        self.assertEqual(out[4], "--junitxml=/tmp/wt/../wt2/r.xml")
+
+    def test_pipeline_merge_base_timeout_returns_git_failed(self):
+        with FixtureRepo() as repo:
+            (repo.path / "README.md").write_text("docs only\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo.path), "add", "README.md"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo.path), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "docs"],
+                check=True,
+            )
+            docs_head = subprocess.run(
+                ["git", "-C", str(repo.path), "rev-parse", "HEAD"],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            real_run = subprocess.run
+
+            def fake_run(cmd, *args, **kwargs):
+                if isinstance(cmd, (list, tuple)) and "merge-base" in cmd:
+                    raise subprocess.TimeoutExpired(cmd, 60)
+                return real_run(cmd, *args, **kwargs)
+
+            with mock.patch("subprocess.run", side_effect=fake_run):
+                rep = PL.run(repo.path, repo.head, docs_head, Config(risk_threshold=0.0, sandbox_mode="off"), DryRunLLM())
+            self.assertEqual(rep.diff_status, "git_failed")
+            self.assertTrue(any("merge-base" in e for e in rep.errors))
+
 
 class TestChangelogExtractor(unittest.TestCase):
     def test_extracts_only_requested_version(self):
@@ -319,6 +400,13 @@ class TestChangelogExtractor(unittest.TestCase):
             extract_section(sample, "v0.4.0")
         with self.assertRaises(ValueError):
             extract_section("## 0.4.2\na\n## 0.4.2\nb\n", "0.4.2")
+
+        final = (
+            "## [0.1.0] - 2026-07-25\n\n- scaffold\n\n"
+            "All notable changes to this project are documented here.\n"
+            "Format: Keep a Changelog.\n"
+        )
+        self.assertEqual(extract_section(final, "v0.1.0"), "## [0.1.0] - 2026-07-25\n\n- scaffold\n")
 
 
 if __name__ == "__main__":

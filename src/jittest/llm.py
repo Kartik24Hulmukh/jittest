@@ -144,11 +144,22 @@ def _validate_api_base(raw_base: str) -> str:
     parts = urlsplit(base)
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
-    if scheme not in ("https", "http") or not host:
+    if scheme not in ("https", "http") or not host or "\\" in host or "\\" in base:
         raise LLMError(
             f"invalid JITTEST_API_BASE {raw_base!r}: expected an https:// URL "
             "(http:// is allowed only for localhost, 127.0.0.1, or ::1)"
         )
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise LLMError(
+            f"invalid JITTEST_API_BASE {raw_base!r}: userinfo, query strings, "
+            "and fragments are not allowed"
+        )
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise LLMError(f"invalid port in JITTEST_API_BASE {raw_base!r}") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise LLMError(f"invalid port in JITTEST_API_BASE {raw_base!r}")
     if scheme == "http" and host not in _LOCAL_HTTP_HOSTS:
         raise LLMError(
             f"insecure JITTEST_API_BASE {raw_base!r}: remote endpoints must use https://"
@@ -169,6 +180,7 @@ def _is_direct_provider(provider: str, base_url: str) -> bool:
         a_scheme == e_scheme
         and (actual.hostname or "").lower() == (expected.hostname or "").lower()
         and a_port == e_port
+        and actual.path.rstrip("/") == expected.path.rstrip("/")
     )
 
 
@@ -266,12 +278,18 @@ class HTTPLLM(BaseLLM):
         )
         self.api_key = api_key or self._find_key(provider, explicit_base=explicit_base)
         self.api_model = model if explicit_base and not direct_provider else self.model_name
+        explicit_parts = urlsplit(explicit_base) if explicit_base else None
+        is_loopback_http = bool(
+            explicit_parts
+            and explicit_parts.scheme.lower() == "http"
+            and (explicit_parts.hostname or "").lower() in _LOCAL_HTTP_HOSTS
+        )
         # Remote non-Anthropic JITTEST_API_BASE gateways use OpenAI-compatible wire.
         # Loopback HTTP retains Anthropic wire so local Messages test servers work.
         self._use_anthropic_wire = provider == "anthropic" and (
             not explicit_base
             or direct_provider
-            or (urlsplit(explicit_base).hostname or "").lower() in _LOCAL_HTTP_HOSTS
+            or is_loopback_http
         )
         self.cache = _Cache(cache_path)
         self._cache_credential_scope = (
@@ -312,10 +330,13 @@ class HTTPLLM(BaseLLM):
         )
         if not self.api_key and not is_local_ollama:
             provider_var = _normalize_provider_env_var(provider)
-            if explicit_base and not direct_provider and provider_var in _RESERVED_PROVIDER_KEYS:
+            if explicit_base and not direct_provider and (
+                provider in _BASES or provider_var in _RESERVED_PROVIDER_KEYS
+            ):
                 raise LLMError(
                     f"no API key found for custom JITTEST_API_BASE with provider "
-                    f"'{provider}'. Set JITTEST_API_KEY (ANTHROPIC_API_KEY and "
+                    f"'{provider}'. Set JITTEST_API_KEY (provider-default keys "
+                    f"including {provider_var}, ANTHROPIC_API_KEY, and "
                     f"OPENAI_API_KEY are not forwarded to non-default hosts), or "
                     f"run with --dry-run."
                 )
@@ -341,12 +362,13 @@ class HTTPLLM(BaseLLM):
         if provider_var and (
             not normalized_base
             or direct_provider
-            or provider_var not in _RESERVED_PROVIDER_KEYS
+            or (provider not in _BASES and provider_var not in _RESERVED_PROVIDER_KEYS)
         ):
             candidates.append(provider_var)
         for name in candidates:
-            if os.getenv(name):
-                return os.environ[name]
+            value = os.getenv(name)
+            if value and value.strip():
+                return value.strip()
         return None
 
     def _price(self) -> tuple[float, float] | None:

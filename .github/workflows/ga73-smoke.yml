@@ -39,6 +39,7 @@ jobs:
           # The BugsInPy bug arm runs legacy code and keeps the 3.8-era image above.
           # The settled-merge pilot samples recent PRs (Click heads require Python
           # >=3.10 since mid-2025), so it gets a modern pinned image of its own.
+          # Moving tag used only to build and immediately re-pin by RepoDigests into localhost:5000.
           docker pull python:3.12-slim
           MODERN=$(docker image inspect -f '{{index .RepoDigests 0}}' python:3.12-slim)
           docker build --build-arg PYTHON_BASE="$MODERN" -t localhost:5000/jittest-ga73:smoke-modern docker/ga73-smoke

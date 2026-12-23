@@ -35,7 +35,16 @@ def extract_section(changelog_text: str, version: str) -> str:
     start = matches[0].start()
     next_heading = re.search(r"^##\s+", changelog_text[matches[0].end():], re.M)
     end = matches[0].end() + next_heading.start() if next_heading else len(changelog_text)
-    section = changelog_text[start:end].strip()
+    section = changelog_text[start:end]
+    if not next_heading:
+        footer = re.search(
+            r"^All notable changes to this project are documented here\.",
+            section,
+            re.M,
+        )
+        if footer:
+            section = section[:footer.start()]
+    section = section.strip()
     if not section:
         raise ValueError(f"empty changelog section for version {ver!r}")
     return section + "\n"

@@ -474,17 +474,17 @@ def wrap(argv: list[str], workdir: Path | str, env: dict[str, str],
 
 def _strip_dir_prefix(path_str: str, base_dir: Path) -> str | None:
     """Return the slash-normalized tail under ``base_dir``, or None."""
-    prefix = str(base_dir)
-    if path_str == prefix:
+    norm_path = path_str.replace("\\", "/")
+    norm_base = str(base_dir).replace("\\", "/")
+    if norm_path == norm_base:
         return ""
-    if prefix.endswith((os.sep, "/")):
-        if path_str.startswith(prefix):
-            return path_str[len(prefix):].replace(os.sep, "/").lstrip("/")
+    prefix = norm_base if norm_base.endswith("/") else norm_base + "/"
+    if not norm_path.startswith(prefix):
         return None
-    for sep in (os.sep, "/"):
-        if path_str.startswith(prefix + sep):
-            return path_str[len(prefix) + 1:].replace(os.sep, "/").lstrip("/")
-    return None
+    tail = norm_path[len(prefix):].lstrip("/")
+    if ".." in tail.split("/"):
+        return None
+    return tail
 
 
 def _container_paths(argv: list[str], workdir: Path) -> list[str]:
