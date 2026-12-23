@@ -320,6 +320,18 @@ def _refusal_phase_history(records: list[dict[str, Any]]) -> list[dict[str, Any]
     return result
 
 
+def _redact_value(val: Any) -> Any:
+    if isinstance(val, (str, Path)):
+        return redact_paths(str(val).replace("\\", "/"))
+    if isinstance(val, dict):
+        return {dk: _redact_value(dv) for dk, dv in val.items()}
+    if isinstance(val, list):
+        return [_redact_value(item) for item in val]
+    if isinstance(val, tuple):
+        return tuple(_redact_value(item) for item in val)
+    return val
+
+
 def make_refusal_receipt(
     repo_path: Path | str,
     base_ref: str = "HEAD~1",
@@ -384,7 +396,7 @@ def make_refusal_receipt(
         "base_reproduced": False,
         "base_failure_kind": "none",
         "disposition": disposition_val,
-        "refusal": ref_obj.to_dict(),
+        "refusal": _redact_value(ref_obj.to_dict()),
         "exclude_newer_cutoff": None,
         "interpreter_version": None,
         "resolved_versions": None,
@@ -423,7 +435,7 @@ def make_refusal_receipt(
     }
 
     if verification_phases is not None:
-        receipt["verification_phases"] = _refusal_phase_history(verification_phases)
+        receipt["verification_phases"] = _redact_value(_refusal_phase_history(verification_phases))
 
     signed = sign_evidence(receipt, key_path=signing_key_path)
     if output_path is not None:
@@ -1350,17 +1362,6 @@ def _verify_test(
     catch_direction = catch_direction_for(verdict_class)
     exit_code = exit_code_for(verdict_class)
 
-    def _redact_value(val: Any) -> Any:
-        if isinstance(val, (str, Path)):
-            return redact_paths(str(val).replace("\\", "/"))
-        if isinstance(val, dict):
-            return {dk: _redact_value(dv) for dk, dv in val.items()}
-        if isinstance(val, list):
-            return [_redact_value(item) for item in val]
-        if isinstance(val, tuple):
-            return tuple(_redact_value(item) for item in val)
-        return val
-
     base_env_dict = {k: _redact_value(v) for k, v in (base_env_info or {}).items()}
     head_env_dict = {k: _redact_value(v) for k, v in (head_env_info or {}).items()}
 
@@ -1397,7 +1398,7 @@ def _verify_test(
         "interpreter_version": base_env_info.get("interpreter_version") if base_env_info else None,
         "resolved_versions": base_env_info.get("resolved_versions") if base_env_info else None,
         "inventory_probed": (base_env_info.get("inventory_probed") if base_env_info and "inventory_probed" in base_env_info else None),
-        "inventory_note": (base_env_info.get("inventory_note") if base_env_info else None),
+        "inventory_note": _redact_value(base_env_info.get("inventory_note")) if base_env_info else None,
         "provenance": {
             "repo_path": redact_paths(str(repo_path).replace("\\", "/")),
             "repo_canonical": get_repo_canonical(repo_path),
@@ -1421,9 +1422,10 @@ def _verify_test(
     }
 
     # Additive, optional P0 blocks (schema 2.1 permits extra top-level objects).
-    evidence_dict["verification_phases"] = phase_records
+    redacted_phases = _redact_value(phase_records)
+    evidence_dict["verification_phases"] = redacted_phases
     # Preserve legacy aliases with their original, explicitly limited scope.
-    for phase_record in phase_records:
+    for phase_record in redacted_phases:
         if phase_record["phase"] == "base" and phase_record.get("readiness", {}).get("reason") != "no_supported_requirements_manifest":
             evidence_dict["readiness"] = phase_record["readiness"]
         if phase_record["phase"] == "head" and "output_guard" in phase_record:

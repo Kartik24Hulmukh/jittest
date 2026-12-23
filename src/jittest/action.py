@@ -55,33 +55,32 @@ def is_test_file(path_str: str) -> bool:
     posix = PurePosixPath(path_str.replace("\\", "/"))
     if posix.suffix != ".py":
         return False
+    parent_parts = [seg.lower() for seg in posix.parts[:-1]]
+    if parent_parts and parent_parts[0] in ("docs", "doc"):
+        return False
     name = posix.name
     if name.startswith("test_") or name.endswith("_test.py"):
         return True
-    parent_parts = [seg.lower() for seg in posix.parts[:-1]]
-    if not parent_parts or parent_parts[0] in ("docs", "doc"):
-        return False
     return "tests" in parent_parts
 
 
-def _is_deleted_in_diff(repo_path: Path, base_sha: str, head_sha: str, rel_path: str) -> bool:
-    """Return True iff rel_path was deleted between base_sha and head_sha."""
+def _get_deleted_files(repo_path: Path, base_sha: str, head_sha: str) -> set[str]:
+    """Return the set of paths deleted between base_sha and head_sha."""
     try:
         res = subprocess.run(
             [
                 "git", "-C", str(repo_path), "diff",
-                "--name-only", "--diff-filter=D", "-z", f"{base_sha}..{head_sha}",
+                "--name-only", "--diff-filter=D", "-z", f"{base_sha}..{head_sha}", "--",
             ],
             capture_output=True, check=True, env=git_env(), timeout=30,
         )
-        deleted = {
+        return {
             name.decode("utf-8", errors="strict")
             for name in res.stdout.split(b"\0")
             if name
         }
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    return rel_path in deleted
+        return set()
 
 
 def get_changed_files(repo_path: Path, base_sha: str, head_sha: str) -> list[str]:
@@ -413,10 +412,15 @@ def _run_action(
             return 1
         return 0  # advisory
 
+    deleted_files_cache: set[str] | None = None
+
     def _verify_candidate(test_rel: str) -> dict[str, Any]:
+        nonlocal deleted_files_cache
         test_path = repo / test_rel
         if not test_path.exists():
-            deleted_in_diff = _is_deleted_in_diff(repo, base_sha, head_sha, test_rel)
+            if deleted_files_cache is None:
+                deleted_files_cache = _get_deleted_files(repo, base_sha, head_sha)
+            deleted_in_diff = test_rel in deleted_files_cache
             return {
                 "file": test_rel,
                 "verdict": VerdictClass.INCONCLUSIVE,

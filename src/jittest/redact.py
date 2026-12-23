@@ -37,11 +37,12 @@ MASK = "[redacted by jittest]"
 USER_DIR_MASK = "<USER_DIR>"
 
 _WIN_USER_DIR = re.compile(
-    r"(?<![A-Za-z0-9_])[A-Za-z]:[/\\](?:[Uu]sers|home)[/\\][^/\\:\s\"'<>,;)\]]+"
+    r"(?<![A-Za-z0-9_])[A-Za-z]:(?:/|\\\\|\\)(?:[Uu]sers|home)(?:/|\\\\|\\)[^/\\:\s\"'<>,;)\]?#&]+"
 )
 _POSIX_USER_DIR = re.compile(
-    r"(?<![A-Za-z0-9_.-])/(?:home|[Uu]sers)/[^/\\:\s\"'<>,;)\]]+"
+    r"(?<![A-Za-z0-9_.-])/(?:home|[Uu]sers)/[^/\\:\s\"'<>,;)\]?#&]+"
 )
+_HTTP_URL_PATH_PREFIX = re.compile(r"https?://[^\s\"'<>?=&#]*$", re.IGNORECASE)
 
 # Vendor-specific formats first. These are unambiguous: the prefix is issued by
 # the vendor and means "this is a credential", so matching them is not a guess.
@@ -137,8 +138,14 @@ def redact(text: str) -> str:
     return out
 
 
+def _replace_non_http_url(match: re.Match[str]) -> str:
+    if _HTTP_URL_PATH_PREFIX.search(match.string[:match.start()]):
+        return match.group(0)
+    return USER_DIR_MASK
+
+
 def redact_paths(text: str) -> str:
-    """Replace home-directory paths with <USER_DIR> without touching URLs."""
+    """Replace home-directory paths with <USER_DIR> without touching HTTP(S) URLs."""
     if not text:
         return text
     out = text
@@ -147,15 +154,26 @@ def redact_paths(text: str) -> str:
     except (RuntimeError, OSError):
         home = ""
     if home and len(home) > 3:
-        for variant in dict.fromkeys((home, home.replace("\\", "/"), home.replace("/", "\\"))):
-            if not variant:
-                continue
+        raw_variants = (
+            home,
+            home.replace("\\", "/"),
+            home.replace("/", "\\"),
+            home.replace("/", "\\").replace("\\", "\\\\"),
+        )
+        variants = sorted(
+            (v for v in dict.fromkeys(raw_variants) if v),
+            key=len,
+            reverse=True,
+        )
+        for variant in variants:
+            flags = re.IGNORECASE if re.match(r"^[A-Za-z]:[/\\]", variant) else 0
             pat = re.compile(
                 r"(?<![A-Za-z0-9_.-])"
                 + re.escape(variant)
-                + r"(?=$|[/\\:\s\"'<>,;)\]])"
+                + r"(?=$|[/\\:\s\"'<>,;)\]?#&])",
+                flags,
             )
-            out = pat.sub(USER_DIR_MASK, out)
-    out = _WIN_USER_DIR.sub(USER_DIR_MASK, out)
-    out = _POSIX_USER_DIR.sub(USER_DIR_MASK, out)
+            out = pat.sub(_replace_non_http_url, out)
+    out = _WIN_USER_DIR.sub(_replace_non_http_url, out)
+    out = _POSIX_USER_DIR.sub(_replace_non_http_url, out)
     return out

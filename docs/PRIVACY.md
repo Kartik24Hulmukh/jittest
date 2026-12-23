@@ -1,9 +1,10 @@
 # Privacy and Telemetry
 
 JitTest has **no phone-home telemetry**. Nothing leaves the machine that runs it
-unless you configure a model provider, in which case only the prompt built from
-the diff and the redacted source context is sent to that provider (see
-`src/jittest/redact.py`).
+unless you configure a model provider, in which case the prompt built from
+the diff and source context is sent to that provider. (`src/jittest/redact.py`
+masks credential-shaped text in captured failure excerpts and error logs, not
+in outbound LLM prompts.)
 
 ## What `--telemetry-json` writes
 
@@ -42,14 +43,18 @@ A receipt (`docs/SCHEMA.md`, `schemas/receipt-2.1.schema.json`) carries:
 | `signature.verifying_key` | the public half of the signing key | the private key |
 
 `src/jittest/redact.py` provides two focused helpers: `redact()` masks
-credential-shaped text in captured failure excerpts (`RunResult.tail`), and
-`redact_paths()` replaces Linux, macOS, and Windows user home directories with
+credential-shaped text in captured failure excerpts (`RunResult.tail`) and
+execution error records, and `redact_paths()` replaces Linux, macOS, and
+Windows user home directories (including JSON-escaped Windows paths) with
 `<USER_DIR>` in `repo_path`, `base_execution.environment` /
-`head_execution.environment`, `attempt_census.candidates[].artifact`, and
-receipt `error` strings before signing. Non-home absolute paths (such as
-`/workspace/repo`) and URLs (such as `https://github.com/users/octocat`) are
-left intact; review receipts before publishing if internal directory names
-outside your home directory are sensitive.
+`head_execution.environment`, `inventory_note`, `verification_phases`
+(including `readiness` and `output_guard`), `refusal.message` /
+`refusal.details`, `attempt_census.candidates[].artifact`, and receipt
+`error` strings before signing. Non-home absolute paths (such as
+`/workspace/repo`) and HTTP(S) URLs (such as
+`https://github.com/users/octocat`) are left intact; review receipts before
+publishing if internal directory names outside your home directory are
+sensitive.
 
 ## Keys
 
@@ -62,8 +67,8 @@ is never written into a receipt, a log, or telemetry. See `docs/KEYS.md`.
 When `JITTEST_API_KEY` or the normalized `{PROVIDER}_API_KEY` for the selected
 provider (for example `Z_AI_API_KEY` for `z-ai/*`, `ANTHROPIC_API_KEY` only for
 direct Anthropic hosts, `OPENAI_API_KEY` only for direct OpenAI hosts) is set,
-the prompt (diff hunks plus redacted context) goes to that provider under their
-terms. `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are never forwarded to other
+the prompt (diff hunks plus source context; review sensitive repos before
+enabling LLM generation) goes to that provider under their terms. `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are never forwarded to other
 providers or custom `JITTEST_API_BASE` hosts.
 `--dry-run`, `jittest oracles`, and `jittest verify` need no key and make no
 model network calls.

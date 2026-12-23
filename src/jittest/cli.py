@@ -467,22 +467,29 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print("         pytest is not importable here, so the oracle will use the")
         print("         stdlib fallback, which does not support fixtures.")
 
-    from .llm import HTTPLLM, _normalize_provider_env_var
+    from .llm import HTTPLLM
 
     provider, _, model_name_part = cfg.model.partition("/")
     if not model_name_part:
         provider = "anthropic" if "claude" in cfg.model else "openai"
-    provider_var = _normalize_provider_env_var(provider)
     explicit_base = os.getenv("JITTEST_API_BASE")
-    key_candidates = ["JITTEST_API_KEY", *([provider_var] if provider_var else [])]
     try:
+        key_candidates = HTTPLLM._key_candidates(provider, explicit_base=explicit_base)
         has_key = bool(HTTPLLM._find_key(provider, explicit_base=explicit_base))
+        is_local_ollama = HTTPLLM._is_local_ollama(provider, explicit_base=explicit_base)
         api_base_error = ""
     except LLMError as exc:
+        key_candidates = ["JITTEST_API_KEY"]
         has_key = False
+        is_local_ollama = False
         api_base_error = str(exc)
     if api_base_error:
         print(f"  [FAIL] model API base invalid - {api_base_error}")
+    elif not has_key and is_local_ollama:
+        print(
+            f"  [ok  ] model API key not required for local ollama "
+            f"({', '.join(key_candidates)} optional)"
+        )
     else:
         checked = ", ".join(key_candidates)
         print(

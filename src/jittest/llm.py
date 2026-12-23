@@ -324,10 +324,7 @@ class HTTPLLM(BaseLLM):
             print(f"  warning: pricing is unknown for model '{model}'. "
                   f"A request-count ceiling will be enforced instead of a "
                   f"dollar cap.", file=sys.stderr)
-        is_local_ollama = provider == "ollama" and (
-            not explicit_base
-            or (urlsplit(explicit_base).hostname or "").lower() in _LOCAL_HTTP_HOSTS
-        )
+        is_local_ollama = self._is_local_ollama(provider, explicit_base=explicit_base)
         if not self.api_key and not is_local_ollama:
             provider_var = _normalize_provider_env_var(provider)
             if explicit_base and not direct_provider and (
@@ -348,7 +345,19 @@ class HTTPLLM(BaseLLM):
             )
 
     @staticmethod
-    def _find_key(provider: str, explicit_base: str | None = None) -> str | None:
+    def _is_local_ollama(provider: str, explicit_base: str | None = None) -> bool:
+        normalized_base = (
+            _validate_api_base(explicit_base)
+            if explicit_base and explicit_base.strip()
+            else None
+        )
+        return provider == "ollama" and (
+            not normalized_base
+            or (urlsplit(normalized_base).hostname or "").lower() in _LOCAL_HTTP_HOSTS
+        )
+
+    @staticmethod
+    def _key_candidates(provider: str, explicit_base: str | None = None) -> list[str]:
         normalized_base = (
             _validate_api_base(explicit_base)
             if explicit_base and explicit_base.strip()
@@ -365,7 +374,11 @@ class HTTPLLM(BaseLLM):
             or (provider not in _BASES and provider_var not in _RESERVED_PROVIDER_KEYS)
         ):
             candidates.append(provider_var)
-        for name in candidates:
+        return candidates
+
+    @staticmethod
+    def _find_key(provider: str, explicit_base: str | None = None) -> str | None:
+        for name in HTTPLLM._key_candidates(provider, explicit_base=explicit_base):
             value = os.getenv(name)
             if value and value.strip():
                 return value.strip()

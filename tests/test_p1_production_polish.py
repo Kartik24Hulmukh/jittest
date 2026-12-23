@@ -60,6 +60,11 @@ class TestPathRedaction(unittest.TestCase):
             ("C:\\Users\\dave\\dev\\repo", f"{USER_DIR_MASK}\\dev\\repo"),
             ("https://github.com/users/octocat", "https://github.com/users/octocat"),
             ("https://example.com/home/page", "https://example.com/home/page"),
+            ("https://example.com//home/alice/page", "https://example.com//home/alice/page"),
+            ("https://example.com/redirect?path=/home/alice/repo", f"https://example.com/redirect?path={USER_DIR_MASK}/repo"),
+            ("/home/alice?token=1", f"{USER_DIR_MASK}?token=1"),
+            (r"C:\\Users\\alice\\repo", USER_DIR_MASK + r"\\repo"),
+            (repr(r"C:\Users\alice\repo"), repr(USER_DIR_MASK + r"\repo")),
             ("file:///home/eve/repo/x.py", f"file://{USER_DIR_MASK}/repo/x.py"),
             (f"{USER_DIR_MASK}/already/clean", f"{USER_DIR_MASK}/already/clean"),
             ("", ""),
@@ -127,17 +132,37 @@ class TestPathRedaction(unittest.TestCase):
                 self.assertNotIn(home_str.replace("\\", "/"), artifact)
                 self.assertNotIn(home_str, signed["provenance"]["repo_path"])
 
-            # Verify refusal receipt also scrubs home paths.
+            # Case-insensitive Windows home path with spaces must scrub completely.
+            fake_home = Path(r"C:\Users\First Last")
+            with patch("jittest.redact.Path.home", return_value=fake_home):
+                self.assertEqual(
+                    redact_paths(r"c:\users\first last\repo\app.py"),
+                    USER_DIR_MASK + r"\repo\app.py",
+                )
+                self.assertEqual(
+                    redact_paths(r"c:\\users\\first last\\repo\\app.py"),
+                    USER_DIR_MASK + r"\\repo\\app.py",
+                )
+
+            # Verify refusal receipt also scrubs home paths in repo_path, refusal, and phases.
             ref_signed = verify.make_refusal_receipt(
                 repo_path=Path("/home/runner/work/demo"),
                 base_ref=base,
                 head_ref=head,
                 test_file_path=None,
-                refusal=verify.RefusalReason(code="sandbox_unavailable", message="none"),
+                refusal=verify.RefusalReason(
+                    code="environment_not_ready",
+                    message="missing dep in /home/alice/venv",
+                    details="file C:\\Users\\bob\\req.txt",
+                ),
                 sbx_plan=SandboxPlan(backend="none", mode="required"),
                 signing_key_path=tmp / "key.pem",
+                verification_phases=[{"phase": "readiness", "reason": "/Users/carol/bad"}],
             )
             self.assertEqual(ref_signed["provenance"]["repo_path"], f"{USER_DIR_MASK}/work/demo")
+            self.assertNotIn("/home/alice", ref_signed["refusal"]["message"])
+            self.assertNotIn("C:/Users/bob", ref_signed["refusal"]["details"])
+            self.assertNotIn("/Users/carol", json.dumps(ref_signed["verification_phases"]))
 
 
 class TestActionHardening(unittest.TestCase):
@@ -149,6 +174,7 @@ class TestActionHardening(unittest.TestCase):
             "tests/nested/helper.py",
             "pkg/tests/helper.py",
             "tests\\helper.py",
+            "tests/docs/test_links.py",
         ):
             with self.subTest(path=yes):
                 self.assertTrue(action.is_test_file(yes))
@@ -156,6 +182,8 @@ class TestActionHardening(unittest.TestCase):
             "my_tests/foo.py",
             "src/contests/utils.py",
             "docs/tests/guide.py",
+            "docs/tests/test_guide.py",
+            "docs/test_example.py",
             "docs/tests/guide.md",
             "app.py",
             "README.md",
@@ -165,6 +193,54 @@ class TestActionHardening(unittest.TestCase):
 
     def test_refused_invalid_receipt_in_refusal_dispositions(self):
         self.assertIn("refused_invalid_receipt", action.REFUSAL_DISPOSITIONS)
+
+    def test_real_verify_receipt_rejects_unconfined_when_required(self):
+        from jittest.receipt import get_repo_canonical, sign_evidence
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            test_file = tmp / "tests" / "test_x.py"
+            test_file.parent.mkdir()
+            test_file.write_text("def test_ok(): assert True\n", encoding="utf-8")
+            import hashlib
+            ex = {
+                "outcome": "PASS", "failure_kind": "none", "exit_code": 0,
+                "stdout_sha256": "0" * 64, "stderr_sha256": "0" * 64, "environment": {},
+            }
+            unconfined = {
+                "schema_version": "2.1", "tool": "jittest verify", "verdict": "proven_catch",
+                "proven_catch": True, "disposition": "catching", "refusal": None,
+                "provenance": {
+                    "repo_path": ".", "repo_canonical": get_repo_canonical(tmp),
+                    "base_sha": "a" * 40, "head_sha": "b" * 40, "test_file_name": "test_x.py",
+                    "test_file_sha256": hashlib.sha256(test_file.read_bytes()).hexdigest(),
+                    "tool_commit_sha": "d" * 40, "rel_path": ".",
+                },
+                "sandbox": {"mode": "off", "backend": "none", "isolated": False, "network_denied": False, "notes": []},
+                "base_execution": ex,
+                "head_execution": {**ex, "outcome": "FAIL", "exit_code": 1, "failure_kind": "assertion"},
+                "verification_phases": [
+                    {"phase": ph, "revision": "b" * 40, "test_sha256": hashlib.sha256(test_file.read_bytes()).hexdigest(),
+                     "outcome": "FAIL", "failure_kind": "assertion"}
+                    for ph in ("head", "head_rerun_2")
+                ],
+                "rerun_agreement": True, "wall_clock_s": 0.1, "provider_cost_usd": 0.0,
+            }
+            signed = sign_evidence(unconfined, key_path=tmp / "k.pem")
+            with (
+                patch.dict(os.environ, {"JITTEST_BASE": "a" * 40, "JITTEST_HEAD": "b" * 40, "GITHUB_EVENT_NAME": "push"}),
+                patch("jittest.action._resolve_commit", side_effect=lambda _r, ref: ref),
+                patch("jittest.action.get_changed_files", return_value=["tests/test_x.py"]),
+                patch("jittest.action.plan_sandbox", return_value=SandboxPlan(backend="docker", mode="required")),
+                patch("jittest.action.verify_test", return_value=(signed, 0)),
+                patch("jittest.action.upsert_pr_comment", return_value="ok") as comment,
+            ):
+                code = action.run_action(
+                    repo_path=tmp, sandbox_override="required", policy="block-on-refusal", output_dir=tmp / "out"
+                )
+            self.assertEqual(code, 1)
+            self.assertIn("refused_invalid_receipt", comment.call_args.args[0])
+            self.assertIn("**Proven Catches**: 0", comment.call_args.args[0])
 
     def test_require_confined_forwarded_to_verify_receipt(self):
         with tempfile.TemporaryDirectory() as td:
@@ -304,6 +380,28 @@ class TestActionHardening(unittest.TestCase):
             self.assertEqual(candidates["test_removed.py"]["disposition"], "file_not_found")
             self.assertIsNone(candidates["test_removed.py"]["candidate_sha256"])
 
+            # A PR that ONLY deletes a test file: block-on-refusal=0 (not a refusal), strict=1 (0 proven catches).
+            (repo / "test_only_del.py").write_text("def test_t(): assert True\n", encoding="utf-8")
+            git("add", "test_only_del.py")
+            git("commit", "-qm", "add-del")
+            del_base = git("rev-parse", "HEAD")
+            (repo / "test_only_del.py").unlink()
+            git("add", "-A")
+            git("commit", "-qm", "only-del")
+            del_head = git("rev-parse", "HEAD")
+            with (
+                patch.dict(os.environ, {"JITTEST_BASE": del_base, "JITTEST_HEAD": del_head, "GITHUB_EVENT_NAME": "push"}),
+                patch("jittest.action.upsert_pr_comment", return_value="ok"),
+            ):
+                self.assertEqual(
+                    action.run_action(repo_path=repo, sandbox_override="off", policy="block-on-refusal", output_dir=tmp / "out_del1"),
+                    0,
+                )
+                self.assertEqual(
+                    action.run_action(repo_path=repo, sandbox_override="off", policy="strict", output_dir=tmp / "out_del2"),
+                    1,
+                )
+
             # Non-deleted yet missing test file MUST still refuse under block-on-refusal.
             (repo / "test_calc.py").unlink()
             with (
@@ -365,6 +463,33 @@ class TestCLIDoctorAndHelp(unittest.TestCase):
                     cli._cmd_doctor(type("Args", (), {"repo": str(repo)})())
                 out = buf.getvalue()
             self.assertIn("[FAIL] model API base invalid", out)
+
+            # Custom JITTEST_API_BASE with built-in provider must NOT suggest ANTHROPIC_API_KEY.
+            ant_cfg = cli.load_config(repo, overrides={"model": "anthropic/claude-sonnet-4-5"})
+            with (
+                patch("jittest.cli.load_config", return_value=ant_cfg),
+                patch.dict(os.environ, {**base_env, "JITTEST_API_BASE": "https://proxy.example.com/v1", "ANTHROPIC_API_KEY": "sk" + "-ant-unused"}, clear=True),
+                patch("jittest.sandbox.detect_backend", return_value="none"),
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    cli._cmd_doctor(type("Args", (), {"repo": str(repo)})())
+                out = buf.getvalue()
+            self.assertNotIn("ANTHROPIC_API_KEY", out)
+            self.assertIn("[warn] model API key (JITTEST_API_KEY)", out)
+
+            # Local ollama does not require an API key.
+            ol_cfg = cli.load_config(repo, overrides={"model": "ollama/llama3"})
+            with (
+                patch("jittest.cli.load_config", return_value=ol_cfg),
+                patch.dict(os.environ, base_env, clear=True),
+                patch("jittest.sandbox.detect_backend", return_value="none"),
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    cli._cmd_doctor(type("Args", (), {"repo": str(repo)})())
+                out = buf.getvalue()
+            self.assertIn("[ok  ] model API key not required for local ollama", out)
 
 
 class TestExecuteWindowsTaskkill(unittest.TestCase):
