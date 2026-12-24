@@ -57,6 +57,7 @@ were green because they never took the container path at all.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -82,6 +83,7 @@ MODES = ("auto", "required", "off")
 # under test and the standard library, and nothing else. Overridable, because a
 # repository whose tests need compiled extensions will need its own image.
 DEFAULT_IMAGE = DEFAULT_SANDBOX_IMAGE
+logger = logging.getLogger("jittest.sandbox")
 
 # Ceilings, not targets. A candidate that needs more than this is not a unit
 # test; a candidate that tries to exceed it is trying to hurt the runner.
@@ -351,6 +353,7 @@ def plan(mode: str, preferred: str = "", image: str = DEFAULT_IMAGE,
     """
     mode = (mode or "auto").strip().lower()
     if mode not in MODES:
+        logger.warning("Unknown sandbox mode %r; falling back to 'auto'", mode)
         mode = "auto"
     runtime_image = (runtime_image or "").strip()
     if runtime_image:

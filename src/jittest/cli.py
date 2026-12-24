@@ -484,7 +484,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         is_local_ollama = False
         api_base_error = str(exc)
     if api_base_error:
-        print(f"  [FAIL] model API base invalid - {api_base_error}")
+        check("model API base invalid", False, api_base_error)
     elif not has_key and is_local_ollama:
         print(
             f"  [ok  ] model API key not required for local ollama "

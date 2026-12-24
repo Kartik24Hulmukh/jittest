@@ -126,9 +126,17 @@ def get_trust_context() -> str:
             with open(event_path, encoding="utf-8") as fh:
                 payload = json.load(fh)
             pr = payload.get("pull_request")
-            if pr:
-                head_repo = pr.get("head", {}).get("repo", {}).get("full_name")
-                base_repo = pr.get("base", {}).get("repo", {}).get("full_name")
+            if isinstance(pr, dict):
+                raw_head = pr.get("head")
+                raw_base = pr.get("base")
+                head = raw_head if isinstance(raw_head, dict) else {}
+                base = raw_base if isinstance(raw_base, dict) else {}
+                raw_head_repo = head.get("repo")
+                raw_base_repo = base.get("repo")
+                head_repo_obj = raw_head_repo if isinstance(raw_head_repo, dict) else {}
+                base_repo_obj = raw_base_repo if isinstance(raw_base_repo, dict) else {}
+                head_repo = head_repo_obj.get("full_name")
+                base_repo = base_repo_obj.get("full_name")
                 if head_repo and base_repo:
                     return "fork" if head_repo != base_repo else "internal"
         except Exception as exc:

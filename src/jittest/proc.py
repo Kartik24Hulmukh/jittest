@@ -288,7 +288,7 @@ class _Capture:
         self.error: BaseException | None = None
         self.thread = threading.Thread(target=self._drain, name="jittest-capture")
         self.stop_pipe: tuple[int, int] | None = None
-        if os.name != "nt":
+        if sys.platform != "win32":
             self.stop_pipe = os.pipe()
             os.set_blocking(self.stream.fileno(), False)
 

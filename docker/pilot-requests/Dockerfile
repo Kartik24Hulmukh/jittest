@@ -7,7 +7,7 @@
 #   docker buildx imagetools inspect python:3.12-slim
 # The RUNTIME-IMAGES.md contract requires an @sha256 digest; a floating tag is
 # accepted only for local builds and is rejected by [tool.jittest.runtime].
-FROM python:3.12-slim
+FROM docker.io/library/python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 LABEL org.opencontainers.image.title="jittest-pilot-requests" \
       org.opencontainers.image.description="Pinned pytest + requests + Flask runtime for isolated candidate execution" \
       org.opencontainers.image.source="https://github.com/Kartik24Hulmukh/jittest"

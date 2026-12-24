@@ -304,7 +304,7 @@ def git_diff(repo: Path | str, base: str, head: str) -> str:
         try:
             res = subprocess.run(
                 ["git", "-C", str(repo), "diff", "--unified=3", "--no-color", spec],
-                capture_output=True, text=True, errors="replace", env=git_env(),
+                capture_output=True, text=True, encoding="utf-8", errors="replace", env=git_env(),
             )
         except OSError as exc:
             # git absent from PATH, or repo path unusable. Previously this
@@ -339,7 +339,7 @@ def git_diff(repo: Path | str, base: str, head: str) -> str:
 def git_show(repo: Path | str, rev: str, path: str) -> str:
     res = subprocess.run(
         ["git", "-C", str(repo), "show", f"{rev}:{path}"],
-        capture_output=True, text=True, errors="replace", env=git_env(),
+        capture_output=True, text=True, encoding="utf-8", errors="replace", env=git_env(),
     )
     return res.stdout if res.returncode == 0 else ""
 

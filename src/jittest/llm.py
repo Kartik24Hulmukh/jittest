@@ -111,6 +111,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _env_int(name: str, default: int) -> int:
+    """Parse a positive integer env var; 0, negative, or invalid values fall back to default."""
     raw = os.getenv(name)
     if not raw:
         return default
@@ -305,6 +306,7 @@ class HTTPLLM(BaseLLM):
             else ""
         )
         self.request_ceiling = request_ceiling
+        # JITTEST_MAX_RETRIES specifies max total HTTP attempts (>= 1; 0 falls back to default).
         self.max_attempts = _env_int("JITTEST_MAX_RETRIES", _DEFAULT_MAX_ATTEMPTS)
         self.max_sleep = _env_float("JITTEST_RETRY_MAX_SLEEP", _DEFAULT_MAX_SLEEP)
         if min_request_interval is None:
@@ -836,7 +838,8 @@ class HTTPLLM(BaseLLM):
                     if (isinstance(total_tokens, int)
                             and not isinstance(total_tokens, bool)
                             and isinstance(prompt_tokens, int)
-                            and not isinstance(prompt_tokens, bool)):
+                            and not isinstance(prompt_tokens, bool)
+                            and total_tokens >= prompt_tokens):
                         out_tokens = total_tokens - prompt_tokens
                     else:
                         out_tokens = completion_tokens

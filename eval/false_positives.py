@@ -245,7 +245,7 @@ def classify_unmeasured(row: dict) -> str | None:
     if (_as_int(row.get("model_requests")) or 0) > 0:
         return None
     diff_status = row.get("diff_status")
-    if diff_status in ("no_python_in_diff", "inverted_range", "all_targets_ignored", "below_risk_threshold", "sandbox_unavailable", "git_failed", "empty", "rate_limited"):
+    if diff_status in ("no_python_in_diff", "inverted_range", "all_targets_ignored", "below_risk_threshold", "sandbox_unavailable", "git_failed", "empty", "rate_limited", "timed_out"):
         return diff_status
     targets = _as_int(row.get("targets_considered"))
     candidates = _as_int(row.get("candidates_generated"))

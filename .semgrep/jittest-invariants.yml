@@ -8,8 +8,6 @@ rules:
     paths:
       include:
         - "**/src/jittest/**/*.py"
-      exclude:
-        - "**/src/jittest/diff.py"
     pattern-either:
       - pattern: subprocess.run(["git", ...], ..., env=None, ...)
       - pattern: subprocess.check_output(["git", ...], ..., env=None, ...)
@@ -69,8 +67,31 @@ rules:
     severity: ERROR
     message: >
       Workflow container image pulls must be pinned by immutable @sha256 digest,
-      not a moving tag such as python:3.13-slim or :latest.
+      not a moving or untagged reference.
     paths:
       include:
         - "**/.github/workflows/*.yml"
-    pattern-regex: 'docker\s+pull\s+(?!\$)[^\s@]+:(?![^\s]*@sha256:[0-9a-f]{64})[^\s]+'
+    pattern-regex: '(?m)^[^#\n]*\bdocker\s+pull\s+(?:(?:--platform(?:=|\s+)\S+|--quiet|-q)\s+)*(?!["'']?\$)(?!-)(?!\S+@sha256:[0-9a-f]{64}(?:\s|$|["'']))[^\s"'']+'
+
+  - id: jittest-workflow-unpinned-docker-run
+    languages: [yaml]
+    severity: ERROR
+    message: >
+      Workflow docker run images must be pinned by immutable @sha256 digest
+      (for example docker.io/library/registry:2@sha256:<64 hex>).
+    paths:
+      include:
+        - "**/.github/workflows/*.yml"
+    pattern-regex: '(?m)^[^#\n]*\bdocker\s+run\s+(?:(?:-d|--rm|-i|-t|-it|--interactive|--tty|--init|--pull(?:=|\s+)\S+|--network(?:=|\s+)\S+|--name(?:=|\s+)\S+|-p(?:\s+|=)\S+|--publish(?:=|\s+)\S+|-v(?:\s+|=)\S+|-e(?:\s+|=)\S+|--env(?:=|\s+)\S+|--user(?:=|\s+)\S+|-u(?:\s+|=)\S+|--platform(?:=|\s+)\S+)\s+)*(?!["'']?\$)(?!-)(?![0-9.]+:[0-9]+:[0-9]+(?:\s|$))(?!\S+@sha256:[0-9a-f]{64}(?:\s|$|["'']))[^\s"'']+'
+
+  - id: jittest-dockerfile-unpinned-from
+    languages: [dockerfile]
+    severity: ERROR
+    message: >
+      Dockerfile FROM instructions must reference scratch, a build arg, or an
+      image pinned by immutable @sha256 digest.
+    paths:
+      include:
+        - "**/Dockerfile"
+        - "**/Dockerfile.*"
+    pattern-regex: '(?im)^\s*FROM\s+(?:--platform=\S+\s+)*(?!scratch(?:\s|$)|\$)(?!\S+@sha256:[0-9a-f]{64}(?:\s|$))[^\s]+'

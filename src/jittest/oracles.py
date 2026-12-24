@@ -425,6 +425,7 @@ def _test_functions(tree: ast.Module) -> list[tuple[str, ast.AST]]:
 
 def scan_source(source: str, path: str) -> FileOracles:
     """Classify every test function in one file. Pure, deterministic, offline."""
+    source = source.removeprefix("\ufeff")
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError) as exc:
@@ -471,7 +472,7 @@ def scan_paths(repo: Path | str, paths: list[str]) -> OracleReport:
             continue
         seen.add(key)
         try:
-            source = candidate.read_text(encoding="utf-8", errors="replace")
+            source = candidate.read_text(encoding="utf-8-sig", errors="replace")
         except OSError as exc:
             results.append(FileOracles(
                 path=_relative(root, candidate), tests=[],

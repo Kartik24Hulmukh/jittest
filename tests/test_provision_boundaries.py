@@ -60,7 +60,7 @@ class TestProvisionBoundaries(unittest.TestCase):
         for plan in ({}, {"image": "img", "image_digest": 42},
                      {"image": "img", "image_digest": DIGEST, "python": object()},
                      {"image": "img", "image_digest": DIGEST, "requirements": "absent"}):
-            with self.subTest(plan=plan):
+            with self.subTest(plan=repr(plan)):
                 self.plan = plan
                 engine = Engine()
                 with self.assertRaises(provision.ProvisioningRefusal):

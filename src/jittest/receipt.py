@@ -176,9 +176,13 @@ def get_or_create_signing_key(key_path: Path | str | None = None) -> bytes:
     return seed
 
 
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {value}")
+
+
 def _canonical_bytes(evidence_dict: dict[str, Any]) -> bytes:
     d = {k: v for k, v in evidence_dict.items() if k != "signature"}
-    return json.dumps(d, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return json.dumps(d, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def _select_backend(backend: str | None) -> str:
@@ -790,7 +794,7 @@ def verify_receipt(
                         schema_status="INVALID",
                     )
                 raw_text = p.read_text(encoding="utf-8")
-                loaded = json.loads(raw_text)
+                loaded = json.loads(raw_text, parse_constant=_reject_json_constant)
                 if not isinstance(loaded, dict):
                     return ReceiptVerificationResult(
                         False,
@@ -814,7 +818,7 @@ def verify_receipt(
                 )
             if str_val.startswith("{") or str_val.startswith("["):
                 try:
-                    loaded = json.loads(str_val)
+                    loaded = json.loads(str_val, parse_constant=_reject_json_constant)
                     if not isinstance(loaded, dict):
                         return ReceiptVerificationResult(
                             False,
@@ -924,7 +928,16 @@ def verify_receipt(
             execution_trust=execution_trust,
         )
 
-    data = _canonical_bytes(evidence_dict)
+    try:
+        data = _canonical_bytes(evidence_dict)
+    except (TypeError, ValueError) as exc:
+        return ReceiptVerificationResult(
+            False,
+            f"invalid_input: payload cannot be canonicalized: {str(exc) or type(exc).__name__}",
+            signature_valid=False,
+            schema_status="INVALID",
+            execution_trust=execution_trust,
+        )
 
     try:
         chosen = _select_backend(backend)
@@ -945,7 +958,7 @@ def verify_receipt(
         except Exception as exc:
             return ReceiptVerificationResult(
                 False,
-                f"signature_verification_failed: {exc}",
+                f"signature_verification_failed: {str(exc) or type(exc).__name__}",
                 signature_valid=False,
                 schema_status="INVALID",
                 execution_trust=execution_trust,
