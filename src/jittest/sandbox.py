@@ -261,7 +261,7 @@ def probe_backend(backend: str, image: str = DEFAULT_IMAGE) -> tuple[bool, str]:
     argv = _probe_argv(backend, image)
     try:
         proc = subprocess.run(
-            argv, capture_output=True, text=True, errors="replace", timeout=5,
+            argv, capture_output=True, text=True, errors="replace", timeout=20,
         )
     except subprocess.TimeoutExpired:
         return False, f"{backend} probe timed out"

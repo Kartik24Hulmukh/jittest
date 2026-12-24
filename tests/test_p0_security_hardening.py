@@ -27,6 +27,8 @@ from jittest.llm import (  # noqa: E402
     LLMError,
     ModelUnavailableError,
     QuotaExhaustedError,
+    RateLimitedError,
+    TimedOutError,
 )
 from scripts.extract_changelog_section import extract_section  # noqa: E402
 
@@ -337,11 +339,84 @@ class TestSandboxAndGitEnvHardening(unittest.TestCase):
         self.assertIn("env", sub.call_args.kwargs)
         self.assertIsInstance(sub.call_args.kwargs["env"], dict)
 
-        fake_ok = mock.MagicMock(returncode=0, stdout="2026-01-01T00:00:00Z\n")
+        fake_ok = mock.MagicMock(returncode=0, stdout="1767225600\n")
         with mock.patch("jittest.env.subprocess.run", return_value=fake_ok) as sub:
             self.assertEqual(get_commit_cutoff(Path("."), "abc"), "2026-01-01T00:00:00Z")
         self.assertIn("env", sub.call_args.kwargs)
         self.assertEqual(sub.call_args.kwargs.get("timeout"), 60)
+
+        fake_bad = mock.MagicMock(returncode=0, stdout="not-an-epoch\n")
+        with mock.patch("jittest.env.subprocess.run", return_value=fake_bad):
+            self.assertEqual(get_commit_cutoff(Path("."), "abc"), "")
+
+    def test_get_commit_cutoff_normalizes_timezone_offset_to_utc(self):
+        with FixtureRepo() as repo:
+            (repo.path / "tz.txt").write_text("tz\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo.path), "add", "tz.txt"], check=True)
+            commit_env = dict(os.environ)
+            commit_env["GIT_AUTHOR_DATE"] = "2026-06-01T17:30:00+05:30"
+            commit_env["GIT_COMMITTER_DATE"] = "2026-06-01T17:30:00+05:30"
+            subprocess.run(
+                ["git", "-C", str(repo.path), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "tz"],
+                check=True,
+                env=commit_env,
+            )
+            sha = subprocess.run(
+                ["git", "-C", str(repo.path), "rev-parse", "HEAD"],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            self.assertEqual(get_commit_cutoff(repo.path, sha), "2026-06-01T12:00:00Z")
+
+    def test_pipeline_preserves_terminal_status_over_rate_limited(self):
+        for exc_cls, expected in (
+            (QuotaExhaustedError, "quota_exhausted"),
+            (ModelUnavailableError, "model_unavailable"),
+        ):
+            class MixedLLM(DryRunLLM):
+                def __init__(self, exc_type):
+                    super().__init__()
+                    self._exc_type = exc_type
+                    self._n = 0
+
+                def complete(self, system: str, user: str, n: int = 1, temperature: float | None = None) -> list[str]:
+                    self._n += 1
+                    if self._n == 1:
+                        raise RateLimitedError("429")
+                    raise self._exc_type("gone")
+
+            with FixtureRepo() as repo:
+                rep = PL.run(
+                    repo.path, repo.base, repo.head,
+                    Config(risk_threshold=0.0, sandbox_mode="off", candidates_per_target=2),
+                    MixedLLM(exc_cls),
+                )
+            self.assertEqual(rep.model_requests, 0)
+            self.assertGreater(rep.rate_limited_candidates, 0)
+            self.assertEqual(rep.diff_status, expected)
+
+    def test_pipeline_promotes_all_timed_out_run_to_timed_out(self):
+        class TimeoutLLM(DryRunLLM):
+            def complete(self, system: str, user: str, n: int = 1, temperature: float | None = None) -> list[str]:
+                raise TimedOutError("read timeout")
+
+        with FixtureRepo() as repo:
+            rep = PL.run(
+                repo.path, repo.base, repo.head,
+                Config(risk_threshold=0.0, sandbox_mode="off", candidates_per_target=2),
+                TimeoutLLM(),
+            )
+        self.assertEqual(rep.model_requests, 0)
+        self.assertEqual(rep.discarded.get("timed_out"), 2)
+        self.assertEqual(rep.diff_status, "timed_out")
+
+    def test_probe_backend_docker_timeout_is_20s(self):
+        ok_proc = mock.MagicMock(returncode=0, stdout="jittest-sandbox-ok\n", stderr="")
+        with mock.patch.object(S, "_image_present", return_value=True), \
+             mock.patch.object(S.subprocess, "run", return_value=ok_proc) as sub:
+            ok, detail = S.probe_backend("docker", PIN_A)
+        self.assertTrue(ok)
+        self.assertEqual(detail, "")
+        self.assertEqual(sub.call_args.kwargs.get("timeout"), 20)
 
     def test_container_paths_reject_traversal_and_handle_mixed_slashes(self):
         wt = Path("/tmp/wt")

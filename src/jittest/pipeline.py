@@ -423,8 +423,12 @@ def run(
         if (report.model_requests == 0 and report.diff_status == "ok"
                 and report.discarded.get("model_error", 0) > 0):
             report.diff_status = "model_error"
-        if report.model_requests == 0 and report.rate_limited_candidates > 0:
+        if (report.model_requests == 0 and report.diff_status == "ok"
+                and report.rate_limited_candidates > 0):
             report.diff_status = "rate_limited"
+        if (report.model_requests == 0 and report.diff_status == "ok"
+                and report.discarded.get("timed_out", 0) > 0):
+            report.diff_status = "timed_out"
         if owns_ledger:
             ledger.close()
 
