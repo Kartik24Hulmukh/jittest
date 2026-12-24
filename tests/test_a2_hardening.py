@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from pathlib import Path
 from unittest import mock
 
@@ -188,6 +188,34 @@ class TestSandboxAndProcHardening(unittest.TestCase):
         ):
             cap = proc._Capture(fake_stream)
         self.assertIsNone(cap.stop_pipe)
+
+    def test_verify_redacts_abs_test_selector_and_journal_phases(self):
+        from jittest import verify as V
+
+        home = Path.home().resolve()
+        abs_test = home / "fake_proj" / "test_leak.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "rec.json"
+            fake_home_str = str(home)
+            with suppress(Exception):
+                V.verify_test(
+                    Path(tmp),
+                    "HEAD",
+                    "HEAD",
+                    str(abs_test),
+                    output_path=out_path,
+                    sandbox_mode="off",
+                )
+            census_dir = Path(tmp) / "census"
+            journals = list(census_dir.rglob("journal.jsonl"))
+            self.assertTrue(journals, "expected census journal.jsonl")
+            blob = "\n".join(j.read_text(encoding="utf-8") for j in journals)
+            self.assertNotIn(fake_home_str, blob)
+            self.assertIn("<USER_DIR>", blob)
+            # Also verify _verify_test passes redacted_phases into finish_candidate
+            v_src = Path(V.__file__).read_text(encoding="utf-8")
+            self.assertIn("phases=redacted_phases", v_src)
+            self.assertNotIn("phases=phase_records", v_src)
 
 
 if __name__ == "__main__":

@@ -921,7 +921,7 @@ def verify_test(
         pass
     census = AttemptCensus(Path(output_path).resolve().parent / "census" if output_path else None,
                            entrypoint="verify")
-    census.select([AttemptCensus.candidate(selector=selector, base=None, head=None,
+    census.select([AttemptCensus.candidate(selector=redact_paths(selector), base=None, head=None,
                   source=source, base_ref=base_ref, head_ref=head_ref)])
     census.start_candidate(0)
     try:
@@ -933,7 +933,7 @@ def verify_test(
                        else "interrupted" if isinstance(exc, (KeyboardInterrupt, SystemExit))
                        else "execution_exception")
         census.finish_candidate(0, disposition=disposition,
-                                phases=getattr(exc, "verification_phases", []) or census.phases,
+                                phases=_redact_value(getattr(exc, "verification_phases", []) or census.phases),
                                 error_type=type(exc).__name__)
         census.finish("interrupted" if isinstance(exc, (KeyboardInterrupt, SystemExit)) else "failed")
         raise
@@ -1453,7 +1453,7 @@ def _verify_test(
 
     if _census is not None:
         redacted_artifact = redact_paths(str(output_path).replace("\\", "/")) if output_path else None
-        _census.finish_candidate(0, disposition=evidence_dict["disposition"], phases=phase_records,
+        _census.finish_candidate(0, disposition=evidence_dict["disposition"], phases=redacted_phases,
                                  artifact=redacted_artifact)
         evidence_dict["attempt_census"] = _census.finish()
 
