@@ -222,6 +222,29 @@ def persist_candidate_source(text: str, candidate_dir: Path | str | None = None,
         return sha256, ""
 
 
+def redact_candidate_path(path: str, base_dir: Path | str | None = None) -> str:
+    """Return a relative ``<run_id>/<sha256[:16]>.py`` identifier without host prefixes.
+
+    Keeps empty strings empty and never leaks runner/home directory paths into
+    exported evaluation telemetry.
+    """
+    if not path:
+        return ""
+    norm = path.replace("\\", "/")
+    if base_dir is not None and str(base_dir).strip():
+        base_norm = str(base_dir).replace("\\", "/").rstrip("/")
+        prefix = base_norm + "/"
+        if norm.startswith(prefix):
+            return norm[len(prefix):]
+        # Handle Windows case-insensitive drive roots without invoking filesystem I/O.
+        if norm.lower().startswith(prefix.lower()):
+            return norm[len(prefix):]
+    parts = [p for p in norm.split("/") if p and not p.endswith(":")]
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}"
+    return parts[-1] if parts else ""
+
+
 def _telemetry(report, target, rs, attempt, disposition,
                verdict=None, assessment=None,
                check_reason="", parse_error="",

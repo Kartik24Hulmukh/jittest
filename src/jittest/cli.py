@@ -217,6 +217,35 @@ def build_parser() -> argparse.ArgumentParser:
     dr = sub.add_parser("doctor", help="check that this environment can run jittest")
     dr.add_argument("--repo", default=".")
 
+    ei = sub.add_parser(
+        "export-interop",
+        help="verify a receipt and export a signed BoundaryAttest Interop v0.2 envelope",
+    )
+    ei.add_argument("artifact", help="path to jittest evidence JSON receipt")
+    ei.add_argument(
+        "--format",
+        dest="fmt",
+        choices=["boundaryattest-v0.2"],
+        default="boundaryattest-v0.2",
+        help="target interoperability profile",
+    )
+    ei.add_argument("--output", "-o", default=None, help="write envelope JSON to path")
+    ei.add_argument("--signing-key", default=None, help="Ed25519 private key path")
+    ei.add_argument("--expected-signer", default=None)
+    ei.add_argument("--strict-signer", action="store_true")
+    ei.add_argument("--require-confined", action="store_true")
+    ei.add_argument(
+        "--replay-failed",
+        action="store_true",
+        help="mark a claimed catch verdict as 'contradicted' after failed replay",
+    )
+    ei.add_argument(
+        "--backend",
+        choices=["vendored", "cryptography"],
+        default=None,
+        help="Ed25519 signing backend",
+    )
+
     act = sub.add_parser("action", help="run GitHub Action PR verification workflow")
     act.add_argument("--repo", default=".")
     act.add_argument("--pr", default=None)
@@ -740,6 +769,36 @@ def _cmd_explain(args: argparse.Namespace) -> int:
     return int(info["exit_code"])
 
 
+def _cmd_export_interop(args: argparse.Namespace) -> int:
+    from .interop import InteropDependencyError, export_interop_receipt
+    from .receipt import SigningKeyError
+
+    try:
+        envelope = export_interop_receipt(
+            Path(args.artifact).resolve(),
+            fmt=args.fmt,
+            signing_key=args.signing_key,
+            expected_signer=args.expected_signer,
+            strict_signer=bool(args.strict_signer),
+            require_confined=bool(args.require_confined),
+            replay_failed=bool(args.replay_failed),
+            backend=args.backend,
+        )
+    except InteropDependencyError as exc:
+        print(f"jittest export-interop: {exc}", file=sys.stderr)
+        return 3
+    except (OSError, ValueError, SigningKeyError) as exc:
+        print(f"jittest export-interop: {exc}", file=sys.stderr)
+        return 2
+
+    rendered = json.dumps(envelope, ensure_ascii=False, indent=2) + "\n"
+    if args.output:
+        Path(args.output).write_text(rendered, encoding="utf-8")
+    else:
+        print(rendered, end="")
+    return 0
+
+
 def _cmd_action(args: argparse.Namespace) -> int:
     from .action import run_action
 
@@ -768,6 +827,8 @@ def _dispatch(argv: list[str] | None = None) -> int:
         return _cmd_action(args)
     if args.command == "explain":
         return _cmd_explain(args)
+    if args.command == "export-interop":
+        return _cmd_export_interop(args)
     if args.command == "oracles":
         return _cmd_oracles(args)
     if args.command == "stats":

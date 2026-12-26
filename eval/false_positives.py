@@ -93,6 +93,7 @@ recorded. See ``NO_CANDIDATES``.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import math
 import re
@@ -551,12 +552,34 @@ def changed_python_files(repo: Path, base: str, head: str) -> list[str]:
     return [line for line in out.splitlines() if is_python_path(line)]
 
 
+def diff_numstat(repo: Path, base: str, head: str) -> list[tuple[str, int | None, int | None]]:
+    """Return ``(path, added, deleted)`` rows from ``git diff --numstat``.
+
+    Binary rows report ``-`` for counts and are returned with ``None`` so callers
+    can skip them from line totals while still matching path filters.
+    """
+    out = git(repo, "diff", "--numstat", base, head)
+    rows: list[tuple[str, int | None, int | None]] = []
+    for line in out.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        add_s, del_s, path = parts
+        added = None if add_s == "-" else int(add_s)
+        deleted = None if del_s == "-" else int(del_s)
+        rows.append((path, added, deleted))
+    return rows
+
+
 def select_pairs(
     repo: Path,
     count: int,
     require_python: bool = True,
     since: str = DEFAULT_SINCE,
     until: str = DEFAULT_UNTIL,
+    max_py_files: int | None = None,
+    max_changed_lines: int | None = None,
+    exclude_path_globs: tuple[str, ...] = (),
 ) -> tuple[list[tuple[str, str]], int]:
     """Return eligible mainline (base, head) pairs and the screened count.
 
@@ -581,6 +604,11 @@ def select_pairs(
     ).strip().splitlines()
     pairs: list[tuple[str, str]] = []
     screened_out = 0
+    use_numstat = (
+        max_py_files is not None
+        or max_changed_lines is not None
+        or bool(exclude_path_globs)
+    )
     for line in log:
         parts = line.split("\x00")
         if len(parts) != 3:
@@ -594,7 +622,30 @@ def select_pairs(
         # Measure what the PR actually applied, not a stale source branch's
         # apparent reversal of unrelated changes already present in main.
         base, head = parent_shas[0], _sha
-        if require_python and not changed_python_files(repo, base, head):
+        if use_numstat:
+            stats = diff_numstat(repo, base, head)
+            py_files = [path for path, _, _ in stats if is_python_path(path)]
+            if require_python and not py_files:
+                screened_out += 1
+                continue
+            if exclude_path_globs and any(
+                fnmatch.fnmatch(path, pat)
+                for path, _, _ in stats
+                for pat in exclude_path_globs
+            ):
+                screened_out += 1
+                continue
+            if max_py_files is not None and len(py_files) > max_py_files:
+                screened_out += 1
+                continue
+            if max_changed_lines is not None:
+                total_lines = sum(
+                    (a or 0) + (d or 0) for _, a, d in stats if a is not None and d is not None
+                )
+                if total_lines > max_changed_lines:
+                    screened_out += 1
+                    continue
+        elif require_python and not changed_python_files(repo, base, head):
             screened_out += 1
             continue
         pairs.append((base, head))

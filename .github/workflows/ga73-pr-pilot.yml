@@ -60,6 +60,7 @@ jobs:
           JITTEST_SANDBOX_BACKEND: docker
           JITTEST_MAX_RETRIES: '1'
           JITTEST_HTTP_TIMEOUT: '300'
+          JITTEST_CANDIDATE_DIR: ga73-candidates
           PYTHONHASHSEED: '0'
         run: python eval/ga73_pr_pilot.py --repo /tmp/ga73-click --out ga73-pr-pilot.json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -72,3 +73,9 @@ jobs:
             ga73-canary-runtime-image.txt
             ga73-canary-fx.xml
           if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: ga73-pr-pilot-candidates-${{ github.sha }}
+          path: ga73-candidates/
+          if-no-files-found: warn

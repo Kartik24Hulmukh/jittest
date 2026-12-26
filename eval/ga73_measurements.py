@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from eval.false_positives import changed_python_files, select_pairs, summarize_rows  # noqa: E402
 from eval.ga73_collection import collection_screen  # noqa: E402
 from eval.run_bugsinpy import BugSpec, discover, ensure_repo, evaluate_one, summarize  # noqa: E402
+from jittest._pipeline_helpers import redact_candidate_path  # noqa: E402
 from jittest.config import load_config  # noqa: E402
 from jittest.llm import build_llm  # noqa: E402
 from jittest.pipeline import run  # noqa: E402
@@ -25,6 +26,16 @@ from jittest.pipeline import run  # noqa: E402
 MODEL = "melious/glm-5.3-flash"
 DATASET_SHA = "11c5f1eea954a42132cfd06bf257766a7963e0fd"
 PROJECTS = ["PySnooper", "tqdm", "youtube-dl"]
+
+
+def _redact_telemetry(entries: list[dict], candidate_dir: str | None) -> list[dict]:
+    out = []
+    for item in entries:
+        d = dict(item)
+        if d.get("candidate_source_path"):
+            d["candidate_source_path"] = redact_candidate_path(str(d["candidate_source_path"]), candidate_dir)
+        out.append(d)
+    return out
 
 
 def main() -> int:
@@ -39,6 +50,7 @@ def main() -> int:
                          "youtube-dl frame. Use a frame with a reachable eligible-sample "
                          "floor and record the choice in the evidence.")
     args = ap.parse_args()
+    candidate_dir = os.getenv("JITTEST_CANDIDATE_DIR")
     evidence = {"scope": "predeclared real-corpus pilot; clean-merge screening proxy, not definitive FPR",
                 "ga_ready": False, "model": MODEL, "independent_adjudication": "pending",
                 "dataset_sha": DATASET_SHA, "projects": PROJECTS, "bug_limit": 25, "fp_limit": 40,
@@ -88,7 +100,12 @@ def main() -> int:
             result.deps_status = "predeclared-runtime; inspect collection outcomes"
             spent += result.cost_usd
             bug_rows.append(result)
-            evidence["bug_results"] = [asdict(r) for r in bug_rows]
+            redacted_bug_rows = []
+            for r in bug_rows:
+                row_d = asdict(r)
+                row_d["telemetry"] = _redact_telemetry(row_d["telemetry"], candidate_dir)
+                redacted_bug_rows.append(row_d)
+            evidence["bug_results"] = redacted_bug_rows
             evidence["bug_summary"] = summarize(bug_rows)
             evidence["bug_accounted_usd"] = spent
             args.out.write_text(json.dumps(evidence, indent=2) + "\n")
@@ -159,7 +176,7 @@ def main() -> int:
                     "test_code": f.test_code, "source_before": f.target.source_before,
                     "source_after": f.target.source_after, "assessment": f.assessment.as_dict(),
                     "failure_excerpt": getattr(f, "failure_excerpt", "")} for f in reported],
-                "telemetry": [t.as_dict() for t in report.telemetry], "sandbox": report.sandbox})
+                "telemetry": _redact_telemetry([t.as_dict() for t in report.telemetry], candidate_dir), "sandbox": report.sandbox})
             evidence["fp_results"] = rows
             evidence["fp_accounted_usd"] = spent
             evidence["fp_summary"] = summarize_rows(rows, len(pairs), screened_out=screened,

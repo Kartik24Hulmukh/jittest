@@ -99,6 +99,7 @@ class BugResult:
     output_tokens: int = 0
     tokens_estimated: bool = False
     model_requests: int = 0
+    model_request_attempts: int = 0
     seconds: float = 0.0
     error: str = ""
     # Defect 69. Whether the runner could actually import pytest and the
@@ -513,6 +514,7 @@ def summarize(results: list[BugResult]) -> dict:
         "bugs_skipped": sum(r.status == "skipped" for r in results),
         "bugs_errored": sum(r.status == "error" for r in results),
         "model_requests_total": sum(r.model_requests for r in results),
+        "model_request_attempts_total": sum(r.model_request_attempts for r in results),
         "completion_rate": round(len(measured) / attempted, 3) if attempted else None,
         "catch_rate": round(len(caught) / eligible, 3) if eligible else None,
         "catch_rate_all_attempted": (
@@ -643,6 +645,7 @@ def evaluate_one(spec: BugSpec, repo: Path, model: str, budget: float,
         res.output_tokens = report.output_tokens
         res.tokens_estimated = report.tokens_estimated
         res.model_requests = getattr(report, "model_requests", 0)
+        res.model_request_attempts = getattr(report, "model_request_attempts", 0)
         # Loop 7 added Report.diff_status; without reading it, a git failure
         # collapses into "not_measured" and sits in the catch-rate denominator
         # as if the tool had been given its chance and failed.
