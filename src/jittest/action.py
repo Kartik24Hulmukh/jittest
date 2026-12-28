@@ -573,11 +573,15 @@ def _run_action(
         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
 
+    def _md_cell(value: str) -> str:
+        return value.replace("`", "\\`").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
     for r in results:
         v_str = f"**`{r['verdict']}`**" if r["proven_catch"] else f"`{r['verdict']}`"
-        art_str = f"`{Path(r['artifact']).name}`" if r.get("artifact") else "-"
+        art_raw = r.get("artifact") or ""
+        art_str = f"`{_md_cell(Path(art_raw).name)}`" if art_raw else "-"
         table_lines.append(
-            f"| `{r['file']}` | `{base_sha[:8]}` | `{head_sha[:8]}` | {v_str} | `{r['disposition']}` | {r['wall_clock_s']:.1f}s | {art_str} |"
+            f"| `{_md_cell(str(r['file']))}` | `{base_sha[:8]}` | `{head_sha[:8]}` | {v_str} | `{r['disposition']}` | {r['wall_clock_s']:.1f}s | {art_str} |"
         )
 
     table_lines.append("")

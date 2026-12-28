@@ -245,6 +245,42 @@
     "rerun_agreement": {
       "type": "boolean"
     },
+    "verification_phases": {
+      "type": "array",
+      "description": "Recorded per-phase execution records; required for schema 2.1 proven_catch verdicts (head + head_rerun_2).",
+      "items": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failure_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "test_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
     "wall_clock_s": {
       "type": "number",
       "minimum": 0

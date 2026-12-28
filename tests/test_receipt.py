@@ -38,9 +38,9 @@ def test_sign_and_verify_receipt():
         assert ok is True
         assert "SIGNER_TRUSTED" in msg
 
-        # With mismatched expected signer
+        # With mismatched expected signer (fail-closed even without strict_signer)
         ok, msg = verify_receipt(signed, key_path=key_file, expected_signer="00" * 32)
-        assert ok is True
+        assert ok is False
         assert "SIGNER_UNTRUSTED" in msg
 
 

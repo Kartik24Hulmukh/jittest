@@ -99,13 +99,13 @@ class TestWave1D4SignerFloor(unittest.TestCase):
     def test_short_prefix_rejected_not_trusted(self):
         short_prefix = self.fingerprint[0]
         ok, msg = verify_receipt(self.signed, expected_signer=short_prefix)
-        self.assertTrue(ok)
+        self.assertFalse(ok)
         self.assertIn("SIGNER_UNTRUSTED", msg)
 
     def test_fifteen_char_prefix_rejected_not_trusted(self):
         prefix_15 = self.fingerprint[:15]
         ok, msg = verify_receipt(self.signed, expected_signer=prefix_15)
-        self.assertTrue(ok)
+        self.assertFalse(ok)
         self.assertIn("SIGNER_UNTRUSTED", msg)
 
     def test_sixteen_char_fingerprint_trusted(self):
@@ -116,7 +116,7 @@ class TestWave1D4SignerFloor(unittest.TestCase):
     def test_random_sixteen_char_non_match_untrusted(self):
         wrong_fp = "0123456789abcdef" if self.fingerprint != "0123456789abcdef" else "fedcba9876543210"
         ok, msg = verify_receipt(self.signed, expected_signer=wrong_fp)
-        self.assertTrue(ok)
+        self.assertFalse(ok)
         self.assertIn("SIGNER_UNTRUSTED", msg)
 
     def test_full_64_hex_key_trusted(self):
@@ -128,7 +128,7 @@ class TestWave1D4SignerFloor(unittest.TestCase):
         allowlist = Path(self.tmp.name) / "allowlist.txt"
         allowlist.write_text(f"# comment\n{self.fingerprint[0]}\n", encoding="utf-8")
         ok, msg = verify_receipt(self.signed, expected_signer=allowlist)
-        self.assertTrue(ok)
+        self.assertFalse(ok)
         self.assertIn("SIGNER_UNTRUSTED", msg)
 
         allowlist.write_text(f"# comment\n{self.fingerprint}\n", encoding="utf-8")

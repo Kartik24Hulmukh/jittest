@@ -75,6 +75,7 @@ jobs:
         if: always()
         with:
           name: ga73-default-bugs-${{ github.sha }}
+          retention-days: 30
           path: |
             ga73-default-bugs.json
             ga73-base-image.txt
@@ -85,5 +86,6 @@ jobs:
         if: always()
         with:
           name: ga73-default-bugs-candidates-${{ github.sha }}
+          retention-days: 30
           path: ga73-candidates/
           if-no-files-found: warn

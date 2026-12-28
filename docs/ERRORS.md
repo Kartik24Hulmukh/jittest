@@ -44,3 +44,11 @@ Doctor prints `sandbox: NONE ... WILL REFUSE` whenever no docker, podman or
 bubblewrap is usable. On Windows and macOS this is the normal state outside
 Docker Desktop; it is stated so that a green doctor is never mistaken for a
 confined runner.
+
+## `jittest export-interop`
+
+| Exit | Meaning | Hint |
+|---|---|---|
+| 0 | verified receipt exported as BoundaryAttest Interop v0.2 JSON | share alongside the SPKI PEM public key (`--export-public-key`) |
+| 2 | input invalid, receipt failed verification, missing key without `--create-key`, or policy refusal | inspect stderr and rerun with valid receipt/flags |
+| 8 | optional `rfc8785` dependency missing | install `pip install 'jittest[interop]'` |

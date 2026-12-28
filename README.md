@@ -168,3 +168,21 @@ jittest explain receipt.json --json     # stable contract for agents and dashboa
 
 Exit codes and hints: `docs/ERRORS.md`. JSON Schema: `schemas/receipt-2.1.schema.json`.
 Privacy: `docs/PRIVACY.md`. Integrations: `docs/INTEGRATIONS.md`.
+
+## Optional BoundaryAttest Interop v0.2 export
+
+Core `jittest` stays zero-dependency (`dependencies = []`). For RFC 8785 (JCS)
+export to BoundaryAttest Interop Profile v0.2 (tested against `rfc8785==0.1.4`;
+SLSA VSA projection remains blocked per BoundaryAttest `#32`):
+
+```bash
+python -m pip install 'jittest[interop]'
+jittest export-interop receipt.json --format boundaryattest-v0.2 \
+  --signing-key path/to/key.pem --export-public-key pub.pem -o interop.json
+```
+
+Default `receipt_role` is `client_observed` (`server_attested` requires
+`--server-attested` plus a trusted `--expected-signer`). Status maps
+`proven_catch`/`reproduction_catch` to `supported`, non-catch/refusal/error
+verdicts to `not_established`, and `contradicted` only when `--replay-failed`
+is paired with `--replay-evidence-sha256`.

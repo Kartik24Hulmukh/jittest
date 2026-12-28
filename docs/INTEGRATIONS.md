@@ -7,7 +7,7 @@ is the published contract.
 ## GitHub Actions (consumer)
 
 ```yaml
-- uses: Kartik24Hulmukh/jittest@main   # pin to a SHA in production
+- uses: Kartik24Hulmukh/jittest@v0.4.1   # pin to a full commit SHA in production
   with:
     sandbox-mode: required            # default; refuses when no backend is usable
 - run: jittest explain jittest-evidence/receipt.json --require-confined --strict-signer \

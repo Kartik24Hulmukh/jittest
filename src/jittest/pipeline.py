@@ -58,7 +58,9 @@ def run(
 ) -> Report:
     started = time.time()
     repo = Path(repo).resolve()
-    run_id = f"{repo.name}_{base[:8]}_{head[:8]}_{int(started)}"
+    safe_base = base.replace("/", "-").replace("\\", "-")[:8]
+    safe_head = head.replace("/", "-").replace("\\", "-")[:8]
+    run_id = f"{repo.name}_{safe_base}_{safe_head}_{int(started)}"
     report = Report(repo=repo.name, base=base, head=head, model=llm.model,
                     reruns=cfg.reruns)
 

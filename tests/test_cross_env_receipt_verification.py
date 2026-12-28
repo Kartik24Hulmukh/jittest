@@ -366,7 +366,7 @@ class TestExpectedSignerVerification(unittest.TestCase):
             bad_allowlist.write_text("# Other keys\n00112233445566778899aabbccddeeff\n", encoding="utf-8")
 
             ok, reason = receipt.verify_receipt(signed, expected_signer=str(bad_allowlist))
-            self.assertTrue(ok)
+            self.assertFalse(ok)
             self.assertIn("SIGNER_UNTRUSTED", reason)
 
     def test_expected_signer_mismatch_reports_untrusted(self):
@@ -377,7 +377,7 @@ class TestExpectedSignerVerification(unittest.TestCase):
             signed = receipt.sign_evidence(_evidence(), key_path=Path(d) / "k.pem")
             attacker_expected = "deadbeef" * 8
             ok, reason = receipt.verify_receipt(signed, expected_signer=attacker_expected)
-            self.assertTrue(ok)
+            self.assertFalse(ok)
             self.assertIn("SIGNER_UNTRUSTED", reason)
 
 

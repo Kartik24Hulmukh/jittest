@@ -17,6 +17,7 @@ from jittest.config import load_config  # noqa: E402
 from jittest.diff import extract_targets, git_diff  # noqa: E402
 from jittest.llm import build_llm  # noqa: E402
 from jittest.pipeline import run  # noqa: E402
+from jittest.redact import redact_paths  # noqa: E402
 from jittest.risk import rank  # noqa: E402
 
 MODEL = 'melious/glm-5.3-flash'
@@ -83,6 +84,7 @@ def main() -> int:
                     default='factual',
                     help='PR context framing mode (claim_stuffed prepends claims past [:800]/[:1500])')
     args = ap.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     candidate_dir = os.getenv('JITTEST_CANDIDATE_DIR')
     evidence = {'scope': 'default-risk-eligible applied-PR screening proxy; NOT global FPR or independent human labels',
         'independent_adjudication': 'pending', 'ga_ready': False, 'model': MODEL,
@@ -93,7 +95,7 @@ def main() -> int:
         'budget_caveat': 'Response-accounted list-price guard, not a provider-side reservation. Requests can overshoot and failed/unreceived responses can have unobserved spend.',
         'fx_usd_per_eur': os.getenv('JITTEST_EUR_USD'), 'results': [], 'collection_qualified': False}
     try:
-        manifest = json.loads(args.manifest.read_text())
+        manifest = json.loads(args.manifest.read_text(encoding='utf-8'))
         validate_manifest(manifest)
         evidence['manifest'] = manifest
         actual = subprocess.check_output(['git', '-C', str(args.repo), 'rev-parse', 'HEAD'], text=True).strip()
@@ -157,12 +159,12 @@ def main() -> int:
                 'claim_cases': [{'file': f.target.file_path, 'symbol': f.target.symbol,
                     'source_before': f.target.source_before, 'source_after': f.target.source_after,
                     'test_code': f.test_code, 'assessment': f.assessment.as_dict(),
-                    'failure_excerpt': f.failure_excerpt} for f in claims]})
+                    'failure_excerpt': redact_paths(f.failure_excerpt or '')} for f in claims]})
             evidence['results'] = rows
             evidence['accounted_usd'] = spent
             evidence['summary'] = summarize_rows(rows, 40, screened_out=manifest['screened_out'],
                                                 window=(manifest['since'], manifest['until']))
-            args.out.write_text(json.dumps(evidence, indent=2) + '\n')
+            args.out.write_text(json.dumps(evidence, indent=2) + '\n', encoding='utf-8')
             if report.diff_status in ('quota_exhausted', 'model_unavailable'):
                 evidence['abort'] = report.diff_status
                 break
@@ -172,10 +174,15 @@ def main() -> int:
         evidence['collection_screen'] = screen
         paired = any(t.get('head_outcome') in ('pass', 'fail') and t.get('base_outcome') in ('pass', 'fail') for t in telemetry)
         evidence.update(healthy_collection=healthy, execution_pair_present=paired)
-        evidence['collection_qualified'] = (len(rows) == 40 and evidence['summary']['publishable'] and healthy and paired)
+        summary_obj = evidence.get('summary') or {}
+        if not summary_obj and 'abort' not in evidence:
+            evidence['abort'] = 'no_pairs_executed'
+        evidence['collection_qualified'] = (
+            len(rows) == 40 and bool(summary_obj.get('publishable')) and healthy and paired
+        )
     except Exception as exc:
         evidence['error_type'] = type(exc).__name__
-    args.out.write_text(json.dumps(evidence, indent=2) + '\n')
+    args.out.write_text(json.dumps(evidence, indent=2) + '\n', encoding='utf-8')
     print('Cohort qualified as screening proxy; independent labels still pending.' if evidence['collection_qualified']
           else 'Cohort qualification failed; raw refusals/outcomes retained.')
     return 0 if evidence['collection_qualified'] else 1

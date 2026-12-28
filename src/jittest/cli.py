@@ -231,13 +231,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ei.add_argument("--output", "-o", default=None, help="write envelope JSON to path")
     ei.add_argument("--signing-key", default=None, help="Ed25519 private key path")
+    ei.add_argument(
+        "--create-key",
+        action="store_true",
+        help="allow creating a new Ed25519 key if --signing-key does not exist",
+    )
     ei.add_argument("--expected-signer", default=None)
+    ei.add_argument("--expected-base", default=None)
+    ei.add_argument("--expected-head", default=None)
+    ei.add_argument("--expected-test-sha256", default=None)
+    ei.add_argument("--expected-repo", default=None)
     ei.add_argument("--strict-signer", action="store_true")
     ei.add_argument("--require-confined", action="store_true")
+    ei.add_argument(
+        "--server-attested",
+        action="store_true",
+        help="emit receipt_role='server_attested' (requires trusted --expected-signer)",
+    )
+    ei.add_argument(
+        "--allow-legacy-supported",
+        action="store_true",
+        help="allow exporting schema 2.0 catch verdicts as 'supported'",
+    )
     ei.add_argument(
         "--replay-failed",
         action="store_true",
         help="mark a claimed catch verdict as 'contradicted' after failed replay",
+    )
+    ei.add_argument(
+        "--replay-evidence-sha256",
+        default=None,
+        help="64-hex SHA-256 digest of independent replay evidence (required with --replay-failed)",
+    )
+    ei.add_argument(
+        "--export-public-key",
+        default=None,
+        help="write the exporter's SPKI PEM public key to this path",
     )
     ei.add_argument(
         "--backend",
@@ -770,7 +799,11 @@ def _cmd_explain(args: argparse.Namespace) -> int:
 
 
 def _cmd_export_interop(args: argparse.Namespace) -> int:
-    from .interop import InteropDependencyError, export_interop_receipt
+    from .interop import (
+        InteropDependencyError,
+        export_interop_receipt,
+        export_public_key_spki_pem,
+    )
     from .receipt import SigningKeyError
 
     try:
@@ -778,24 +811,41 @@ def _cmd_export_interop(args: argparse.Namespace) -> int:
             Path(args.artifact).resolve(),
             fmt=args.fmt,
             signing_key=args.signing_key,
+            create_key=bool(args.create_key),
             expected_signer=args.expected_signer,
+            expected_base=args.expected_base,
+            expected_head=args.expected_head,
+            expected_test_sha256=args.expected_test_sha256,
+            expected_repo=args.expected_repo,
             strict_signer=bool(args.strict_signer),
             require_confined=bool(args.require_confined),
+            server_attested=bool(args.server_attested),
+            allow_legacy_supported=bool(args.allow_legacy_supported),
             replay_failed=bool(args.replay_failed),
+            replay_evidence_sha256=args.replay_evidence_sha256,
             backend=args.backend,
         )
+        if args.export_public_key:
+            pub_out = Path(args.export_public_key)
+            pub_out.parent.mkdir(parents=True, exist_ok=True)
+            pub_out.write_bytes(
+                export_public_key_spki_pem(args.signing_key, backend=args.backend)
+            )
     except InteropDependencyError as exc:
         print(f"jittest export-interop: {exc}", file=sys.stderr)
-        return 3
+        return 8
     except (OSError, ValueError, SigningKeyError) as exc:
         print(f"jittest export-interop: {exc}", file=sys.stderr)
         return 2
 
     rendered = json.dumps(envelope, ensure_ascii=False, indent=2) + "\n"
     if args.output:
-        Path(args.output).write_text(rendered, encoding="utf-8")
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
     else:
-        print(rendered, end="")
+        sys.stdout.buffer.write(rendered.encode("utf-8"))
+        sys.stdout.buffer.flush()
     return 0
 
 

@@ -174,7 +174,7 @@ def discover(bugsinpy: Path, limit: int | None,
         repo_url = ""
         pj = project / "project.info"
         if pj.exists():
-            for line in pj.read_text(errors="replace").splitlines():
+            for line in pj.read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.startswith("github_url"):
                     repo_url = line.split("=", 1)[1].strip().strip('"')
         for bug_dir in sorted(info_root.iterdir()):
@@ -182,7 +182,7 @@ def discover(bugsinpy: Path, limit: int | None,
             if not info.exists():
                 continue
             fields: dict[str, str] = {}
-            for line in info.read_text(errors="replace").splitlines():
+            for line in info.read_text(encoding="utf-8", errors="replace").splitlines():
                 if "=" in line:
                     k, v = line.split("=", 1)
                     fields[k.strip()] = v.strip().strip('"')
@@ -328,7 +328,7 @@ def requirements_for(spec: BugSpec, bugsinpy: Path, repo: Path) -> Path | None:
     ]
     for path in candidates:
         try:
-            if path.is_file() and path.read_text(errors="replace").strip():
+            if path.is_file() and path.read_text(encoding="utf-8", errors="replace").strip():
                 return path
         except OSError:
             continue
@@ -799,9 +799,10 @@ def main() -> int:
         summary["aborted"] = aborted
     # Defect 74. The condition a rate was measured under travels with it.
     summary["risk_threshold"] = args.risk_threshold
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(
         {"summary": summary, "results": [asdict(r) for r in results]}, indent=2
-    ))
+    ), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     for warning in summary.get("environment_warnings", []):
         print(f"::warning::{warning}", file=sys.stderr)

@@ -918,7 +918,11 @@ def verify_receipt(
 
     try:
         pub_bytes = bytes.fromhex(key_hex)
-        sig_bytes = base64.b64decode(sig_b64)
+        sig_bytes = base64.b64decode(sig_b64, validate=True)
+        if len(pub_bytes) != 32 or len(sig_bytes) != 64:
+            raise ValueError(
+                f"invalid Ed25519 key/signature length ({len(pub_bytes)}/{len(sig_bytes)})"
+            )
     except Exception as exc:
         return ReceiptVerificationResult(
             False,
@@ -1003,11 +1007,19 @@ def verify_receipt(
             signer_msg = f"SIGNER_UNTRUSTED: signer fingerprint {fingerprint} does not match expected {expected_signer}"
 
     # Semantic & Schema validation
-    schema_res = validate_schema(evidence_dict)
-    semantic_res = validate_semantics(evidence_dict) if check_schema else SemanticResult(True, [])
+    if check_schema:
+        schema_res = validate_schema(evidence_dict)
+        semantic_res = validate_semantics(evidence_dict)
+    else:
+        schema_res = SchemaResult(
+            True, [], str(evidence_dict.get("schema_version", "")), status="NOT_CHECKED"
+        )
+        semantic_res = SemanticResult(True, [])
 
     schema_status = schema_res.status
-    if schema_status == "VALID_LEGACY":
+    if schema_status == "NOT_CHECKED":
+        schema_msg = "SCHEMA_NOT_CHECKED"
+    elif schema_status == "VALID_LEGACY":
         schema_msg = "SCHEMA_VALID_LEGACY: legacy schema 2.0 receipt"
     elif schema_status == "UNSUPPORTED":
         schema_msg = f"SCHEMA_UNSUPPORTED: {'; '.join(schema_res.errors)}"
@@ -1142,12 +1154,12 @@ def verify_receipt(
 
     overall_valid = (
         valid_sig
-        and (schema_status in ("VALID", "VALID_LEGACY"))
+        and (schema_status in ("VALID", "VALID_LEGACY", "NOT_CHECKED"))
         and semantic_res.valid
         and (provenance_status in ("MATCHED", "NOT_CHECKED"))
     )
-    if strict_signer:
-        overall_valid = overall_valid and (signer_status == "TRUSTED")
+    if (expected_signer is not None or strict_signer) and signer_status != "TRUSTED":
+        overall_valid = False
     if require_confined:
         overall_valid = overall_valid and (execution_trust == "CONFINED")
 
