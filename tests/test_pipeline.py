@@ -200,12 +200,16 @@ class TestCandidateTelemetry(unittest.TestCase):
                 if isinstance(val, str):
                     self.assertNotIn("apply_discount(100.0, 150.0)", val)
                     self.assertNotIn("assert apply_discount", val)
-            # Local file persistence verification
+            # Telemetry stores only the redacted <run_id>/<sha16>.py identifier
             cpath = d.get("candidate_source_path")
             self.assertTrue(cpath, "candidate_source_path must be non-empty string")
             from pathlib import Path
-            self.assertTrue(Path(cpath).exists())
-            saved_content = Path(cpath).read_text(encoding="utf-8")
+            self.assertRegex(cpath, r"^[^/\\]+/[0-9a-f]{16}\.py$")
+            cfg = self._cfg()
+            base_dir = Path(cfg.candidate_dir) if cfg.candidate_dir else Path.home() / ".jittest" / "candidates"
+            saved_file = base_dir / cpath
+            self.assertTrue(saved_file.exists(), f"persisted file missing at {saved_file}")
+            saved_content = saved_file.read_text(encoding="utf-8")
             self.assertIn("apply_discount", saved_content)
 
     def test_no_jittest_directory_created_in_fixture_repo(self):
