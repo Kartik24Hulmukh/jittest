@@ -10,13 +10,91 @@ import json
 import os
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .report import MARKER
 
 __all__ = ["upsert_pr_comment", "detect_pr_number", "detect_repo", "pr_context", "fetch_pr_base_head"]
 
-API = os.getenv("GITHUB_API_URL", "https://api.github.com")
+_DEFAULT_API = "https://api.github.com"
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _effective_port(parsed: urllib.parse.SplitResult) -> int | None:
+    if parsed.port is not None:
+        return parsed.port
+    scheme = parsed.scheme.lower()
+    if scheme == "https":
+        return 443
+    if scheme == "http":
+        return 80
+    return None
+
+
+def _api_base() -> str:
+    """Read and validate GITHUB_API_URL before sending Authorization headers."""
+    raw = os.getenv("GITHUB_API_URL", _DEFAULT_API)
+    if not raw:
+        raise ValueError("invalid GITHUB_API_URL: empty value")
+    if any(ch.isspace() or ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in raw):
+        raise ValueError("invalid GITHUB_API_URL: whitespace or control characters are not allowed")
+    if "\\" in raw:
+        raise ValueError("invalid GITHUB_API_URL: backslash is not allowed")
+    if "?" in raw or "#" in raw:
+        raise ValueError("invalid GITHUB_API_URL: query and fragment are not allowed")
+    parsed = urllib.parse.urlsplit(raw)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("https", "http"):
+        raise ValueError(f"invalid GITHUB_API_URL scheme: {parsed.scheme!r}")
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or parsed.netloc.endswith(":")
+    ):
+        raise ValueError("invalid GITHUB_API_URL: embedded credentials or empty port are not allowed")
+    host = parsed.hostname
+    if not host:
+        raise ValueError("invalid GITHUB_API_URL: missing hostname")
+    if scheme == "http" and host.lower() not in _LOOPBACK_HOSTS:
+        raise ValueError("invalid GITHUB_API_URL: http scheme is only allowed for loopback hosts")
+    if parsed.query or parsed.fragment:
+        raise ValueError("invalid GITHUB_API_URL: query and fragment are not allowed")
+    if parsed.port == 0:
+        raise ValueError("invalid GITHUB_API_URL: port 0 is not allowed")
+    return raw.rstrip("/")
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse cross-origin or downgraded redirects so Bearer tokens never leak."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        src = urllib.parse.urlsplit(req.full_url)
+        dst = urllib.parse.urlsplit(redirected.full_url)
+        try:
+            same_port = _effective_port(dst) == _effective_port(src)
+        except ValueError:
+            same_port = False
+        if (
+            dst.scheme.lower() != src.scheme.lower()
+            or (dst.hostname or "").lower() != (src.hostname or "").lower()
+            or not same_port
+            or dst.username is not None
+            or dst.password is not None
+            or "@" in dst.netloc
+        ):
+            raise urllib.error.HTTPError(
+                req.full_url,
+                code,
+                "refusing cross-origin redirect with authorization header",
+                headers,
+                fp,
+            )
+        return redirected
 
 
 def _token() -> str | None:
@@ -27,9 +105,10 @@ def _request(method: str, path: str, payload: dict | None = None):
     token = _token()
     if not token:
         raise RuntimeError("no GITHUB_TOKEN in environment")
+    base = _api_base()
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
-        f"{API}{path}", data=data, method=method,
+        f"{base}{path}", data=data, method=method,
         headers={
             "authorization": f"Bearer {token}",
             "accept": "application/vnd.github+json",
@@ -38,7 +117,8 @@ def _request(method: str, path: str, payload: dict | None = None):
             "x-github-api-version": "2022-11-28",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    opener = urllib.request.build_opener(_SameOriginRedirectHandler())
+    with opener.open(req, timeout=30) as resp:
         body = resp.read().decode("utf-8")
     return json.loads(body) if body else {}
 

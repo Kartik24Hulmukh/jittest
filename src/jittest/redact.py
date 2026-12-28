@@ -93,25 +93,32 @@ _NAME = (
     r"[A-Za-z0-9_.\-]*+)"
 )
 
+_MASK_ESC = re.escape(MASK)
+_QUOTED_AUTH_MASK = re.compile(
+    rf"^(?:Bearer|Basic|Token)\s+{_MASK_ESC}$",
+    re.IGNORECASE,
+)
+
 # name=value / name: value, optionally quoted. Stops at the closing quote when
-# quoted, and at whitespace, comma, or a closing bracket otherwise - so a
-# traceback line does not get swallowed past the end of the value.
+# quoted (handling backslash-escaped quotes inside), and otherwise stops at
+# whitespace, closing brackets, or a comma/semicolon separator preceding
+# whitespace, a quote, a closing bracket, or another key=value/key:value field.
 _ASSIGNMENT = re.compile(
     rf"""(?xi)
-    (?P<prefix>["']?{_NAME}["']?\s*[:=]\s*)
-    # Do not mask an existing mask. Without this, redact() is not idempotent:
-    # the value pattern matches "[redacted" up to the first space and rewrites
-    # it, leaving "[redacted by jittest] by jittest]". The excerpt is
-    # truncated and re-quoted downstream, so this runs more than once.
-    (?!\[redacted)
+    (?P<prefix>(?:(?P<open_q>["']){_NAME}(?P<close_q>(?P=open_q))?|{_NAME})\s*[:=]\s*)
+    # Do not mask an existing unquoted mask. Without this, redact() is not
+    # idempotent: the value pattern matches "[redacted" up to the first space
+    # and rewrites it, leaving "[redacted by jittest] by jittest]". The excerpt
+    # is truncated and re-quoted downstream, so this runs more than once.
+    (?!{_MASK_ESC}(?:$|[\s,;)\]}}"'\n]))
     # `Authorization: Bearer <token>` is handled by _BEARER, which has already
     # masked the token. Matching here as well would mask the word "Bearer"
     # itself and destroy the one clue about what kind of auth failed.
     (?!(?:Bearer|Basic|Token)\b)
     (?P<value>
-        "[^"\n]*"
-      | '[^'\n]*'
-      | [^\s,;)\]}}\n]+
+        (?P<dq>"(?:\\.|[^"\\\n])*+")
+      | (?P<sq>'(?:\\.|[^'\\\n])*+')
+      | (?:{_MASK_ESC})?[^\s,;)\]}}\n]++(?:[,;](?![\s"'\]\)}},;\n]|[A-Za-z0-9_.\-]+[:=](?![=]|$|[\s,;)\]}}"'\n]))[^\s,;)\]}}\n]++)*+
     )
     """
 )
@@ -122,6 +129,37 @@ _BEARER = re.compile(r"(?i)\b(Bearer|Basic|Token)\s+([A-Za-z0-9_\-.=+/]{8,})")
 # Connection strings: postgres://user:password@host. Only the password is
 # masked; the host is usually the diagnostically useful part.
 _URL_CREDS = re.compile(r"://([^:/@\s]+):([^@/\s]+)@")
+
+
+def _has_unescaped_trailing_quote(value: str, quote: str) -> bool:
+    if not value.endswith(quote) or value.startswith(quote):
+        return False
+    backslashes = 0
+    idx = len(value) - 2
+    while idx >= 0 and value[idx] == "\\":
+        backslashes += 1
+        idx -= 1
+    return backslashes % 2 == 0
+
+
+def _mask_assignment(match: re.Match[str]) -> str:
+    prefix = match.group("prefix")
+    dq = match.group("dq")
+    sq = match.group("sq")
+    if dq is not None or sq is not None:
+        quoted = dq if dq is not None else sq
+        assert quoted is not None
+        quote = quoted[0]
+        inner = quoted[1:-1]
+        if inner == MASK or _QUOTED_AUTH_MASK.match(inner):
+            return f"{prefix}{quoted}"
+        return f"{prefix}{quote}{MASK}{quote}"
+    value = match.group("value")
+    open_q = match.group("open_q")
+    close_q = match.group("close_q")
+    if open_q and not close_q and _has_unescaped_trailing_quote(value, open_q):
+        return f"{prefix}{MASK}{open_q}"
+    return f"{prefix}{MASK}"
 
 
 def redact(text: str) -> str:
@@ -137,7 +175,7 @@ def redact(text: str) -> str:
     out = _VENDOR.sub(MASK, out)
     out = _BEARER.sub(lambda m: f"{m.group(1)} {MASK}", out)
     out = _URL_CREDS.sub(lambda m: f"://{m.group(1)}:{MASK}@", out)
-    out = _ASSIGNMENT.sub(lambda m: f"{m.group('prefix')}{MASK}", out)
+    out = _ASSIGNMENT.sub(_mask_assignment, out)
     return out
 
 

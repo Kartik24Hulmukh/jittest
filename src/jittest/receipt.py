@@ -254,14 +254,22 @@ def _match_single_entry(entry: str, k_hex: str, f_hex: str) -> bool:
     return False
 
 
+def _is_signer_file(raw_target: str) -> bool:
+    try:
+        return Path(raw_target).is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def _matches_signer(expected: str, key_hex: str, fingerprint: str) -> bool:
-    target = expected.strip().lower()
+    raw_target = expected.strip()
+    target = raw_target.lower()
     k_hex = key_hex.lower()
     f_hex = fingerprint.lower()
     if not target:
         return False
-    target_path = Path(expected)
-    if target_path.is_file():
+    if _is_signer_file(raw_target):
+        target_path = Path(raw_target)
         try:
             content = target_path.read_text(encoding="utf-8")
             for line in content.splitlines():
@@ -269,8 +277,8 @@ def _matches_signer(expected: str, key_hex: str, fingerprint: str) -> bool:
                 if _match_single_entry(entry, k_hex, f_hex):
                     return True
             return False
-        except OSError:
-            pass
+        except (OSError, UnicodeDecodeError):
+            return False
 
     return _match_single_entry(target, k_hex, f_hex)
 
@@ -996,7 +1004,7 @@ def verify_receipt(
         signer_msg = "SIGNER_UNVERIFIED - integrity only, not authenticity"
     else:
         exp_str = str(expected_signer).strip()
-        if not Path(exp_str).is_file() and (len(exp_str) < 16 or not _is_hex(exp_str)):
+        if not _is_signer_file(exp_str) and (len(exp_str) < 16 or not _is_hex(exp_str)):
             signer_status = "INVALID_FORMAT"
             signer_msg = f"SIGNER_UNTRUSTED: SIGNER_INVALID_FORMAT: expected_signer '{exp_str}' must be at least 16 hex characters"
         elif _matches_signer(exp_str, key_hex, fingerprint):

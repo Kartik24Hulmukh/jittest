@@ -125,7 +125,8 @@ def rehearse_receipts(python: Path, work: Path, env: dict, expected_build: dict 
 
     def command(args, expected=0, cwd=work):
         result = subprocess.run(args, cwd=cwd, env=env, timeout=60,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
         if result.returncode != expected:
             raise ValueError(f"rehearsal expected exit {expected}, got {result.returncode}: "
                              f"{result.stderr[-500:]}")
@@ -204,7 +205,8 @@ def rehearse_receipts(python: Path, work: Path, env: dict, expected_build: dict 
     action_head = git("rev-parse", "HEAD")
     action_env["JITTEST_HEAD"] = action_head
     result = subprocess.run([str(python), "-m", "jittest.action"], cwd=work,
-                            env=action_env, timeout=60, capture_output=True, text=True)
+                            env=action_env, timeout=60, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
     if result.returncode != 0:
         raise ValueError("installed Action census rehearsal failed: " + result.stderr[-500:])
     action_snapshots = list((work / "action-evidence" / "census").glob("*/snapshot.json"))
@@ -263,12 +265,14 @@ def main() -> int:
         for command in (["--version"], ["verify", "--help"], ["verify-receipt", "--help"]):
             result = subprocess.run([str(python), "-m", "jittest", *command],
                                     cwd=work, env=env, check=True, timeout=30,
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace")
             if command == ["--version"] and version not in result.stdout:
                 raise ValueError("installed version mismatch")
         probe = subprocess.run(
             [str(python), "-c", "import jittest; print(jittest.__file__)"],
-            cwd=work, env=env, check=True, timeout=30, capture_output=True, text=True)
+            cwd=work, env=env, check=True, timeout=30, capture_output=True, text=True,
+            encoding="utf-8", errors="replace")
         if str(work / "venv") not in probe.stdout:
             raise ValueError("source checkout shadowed installed wheel")
         receipt_rehearsal = rehearse_receipts(python, work, env, provenance,
