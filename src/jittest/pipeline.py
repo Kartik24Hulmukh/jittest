@@ -183,6 +183,10 @@ def run(
         # Every telemetry line restates the confinement actually used.
         kwargs.setdefault("sandbox_backend", sbx.backend)
         kwargs.setdefault("sandbox_image_digest", sbx.image_digest)
+        kwargs.setdefault(
+            "candidate_base_dir",
+            cfg.candidate_dir or (Path.home() / ".jittest" / "candidates"),
+        )
         _telemetry(*args, **kwargs)
 
     for note in sbx.notes:

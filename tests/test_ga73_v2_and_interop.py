@@ -13,23 +13,28 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from eval import ga73_pr_pilot, ga73_smoke, run_bugsinpy  # noqa: E402
 from eval.false_positives import diff_numstat, select_pairs  # noqa: E402
 from eval.ga73_pr_pilot import (  # noqa: E402
     CLAIM_STUFFED_PREFIX,
     apply_pr_context_mode,
 )
 from eval.run_bugsinpy import BugResult, BugSpec, evaluate_one, summarize  # noqa: E402
-from jittest import _ed25519, interop  # noqa: E402
+from jittest import _ed25519, action, explain, interop  # noqa: E402
 from jittest._pipeline_helpers import _telemetry, redact_candidate_path  # noqa: E402
 from jittest.cli import _cmd_export_interop, build_parser  # noqa: E402
-from jittest.receipt import sign_evidence, verify_receipt  # noqa: E402
+from jittest.cli import main as cli_main  # noqa: E402
+from jittest.receipt import (  # noqa: E402
+    ReceiptVerificationResult,
+    sign_evidence,
+    verify_receipt,
+)
 from jittest.results import Report  # noqa: E402
+from jittest.sandbox import SandboxPlan  # noqa: E402
 from scripts import install_action  # noqa: E402
 
 
@@ -335,6 +340,10 @@ class FramingAblationTests(unittest.TestCase):
 
 class WorkflowCandidateUploadTests(unittest.TestCase):
     def test_candidate_upload_step_uses_warn_retention_and_keeps_primary_error(self) -> None:
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("optional dependency 'PyYAML' is not installed")
         for wf_name in ("ga73-pr-pilot.yml", "ga73-default-bugs.yml"):
             doc = yaml.safe_load((ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8"))
             job = next(iter(doc["jobs"].values()))
@@ -512,6 +521,367 @@ class InteropV02Tests(unittest.TestCase):
                 mock.patch("sys.stderr"),
             ):
                 self.assertEqual(_cmd_export_interop(missing_args), 8)
+
+    def test_real_rfc8785_official_jcs_vectors_and_round_trip(self) -> None:
+        if not interop.HAS_RFC8785 or interop.rfc8785 is None:
+            try:
+                import pytest
+            except ImportError:
+                self.skipTest("optional dependency 'rfc8785' is not installed")
+            try:
+                pytest.importorskip("rfc8785")
+            except pytest.skip.Exception as exc:
+                self.skipTest(str(exc))
+
+        # Official RFC 8785 Section 3.2.2.3 & 3.2.3 vectors
+        self.assertEqual(interop.canonical_bytes(-0.0), b"0")
+        self.assertEqual(
+            interop.canonical_bytes(
+                {
+                    "numbers": [333333333.33333329, 1e30, 4.50, 2e-3, 1e-27],
+                    "string": "\u20ac$\u000f\nA'\u0042\u0022\u005c\\\"/",
+                    "literals": [None, True, False],
+                }
+            ),
+            (
+                b'{"literals":[null,true,false],'
+                b'"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27],'
+                b'"string":"\xe2\x82\xac$\\u000f\\nA\'B\\"\\\\\\\\\\"/"}'
+            ),
+        )
+        # UTF-16 code-unit sort order: U+1F600 (0xD83D 0xDE00) precedes U+FB33.
+        sort_vec = {
+            "\u20ac": "Euro Sign",
+            "\r": "Carriage Return",
+            "\ufb33": "Hebrew Letter Dalet With Dagesh",
+            "1": "One",
+            "\U0001f600": "Emoji: Grinning Face",
+            "\u0080": "Control",
+            "\u00f6": "Latin Small Letter O With Diaeresis",
+        }
+        self.assertEqual(
+            interop.canonical_bytes(sort_vec),
+            (
+                '{"\\r":"Carriage Return",'
+                '"1":"One",'
+                '"\u0080":"Control",'
+                '"\u00f6":"Latin Small Letter O With Diaeresis",'
+                '"\u20ac":"Euro Sign",'
+                '"\U0001f600":"Emoji: Grinning Face",'
+                '"\ufb33":"Hebrew Letter Dalet With Dagesh"}'
+            ).encode("utf-8"),
+        )
+
+        # Unmocked end-to-end export + signature verification round-trip.
+        with tempfile.TemporaryDirectory() as td:
+            key = Path(td) / "k.pem"
+            signed = sign_evidence(_make_sample_receipt("proven_catch", confined=True), key_path=key)
+            env = interop.export_interop_receipt(
+                signed,
+                signing_key=key,
+                timestamp="2026-12-27T00:00:00.000Z",
+                backend="vendored",
+            )
+            self.assertEqual(set(env), {"claim", "signature", "public_key_id"})
+            seed = interop.get_or_create_signing_key(key)
+            pub = _ed25519.secret_to_public(seed)
+            self.assertEqual(env["public_key_id"], interop.public_key_id_from_raw(pub))
+            canon = interop.canonical_bytes(env["claim"])
+            self.assertEqual(json.loads(canon.decode("utf-8")), env["claim"])
+            self.assertTrue(_ed25519.verify(pub, canon, base64.b64decode(env["signature"])))
+
+    def test_server_attested_rejects_mismatched_resigning_key(self) -> None:
+        fake_jcs = SimpleNamespace(
+            dumps=lambda obj: json.dumps(
+                obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+        )
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.object(interop, "HAS_RFC8785", True),
+            mock.patch.object(interop, "rfc8785", fake_jcs),
+        ):
+            key_a = Path(td) / "a.pem"
+            key_b = Path(td) / "b.pem"
+            key_c = Path(td) / "c.pem"
+            missing = Path(td) / "missing.pem"
+            signed_a = sign_evidence(_make_sample_receipt("proven_catch", confined=True), key_path=key_a)
+            vk_a = signed_a["signature"]["verifying_key"]
+            vk_b = sign_evidence(_make_sample_receipt("proven_catch", confined=True), key_path=key_b)["signature"]["verifying_key"]
+            sign_evidence(_make_sample_receipt("proven_catch", confined=True), key_path=key_c)
+            spki_b = interop.public_key_id_from_raw(bytes.fromhex(vk_b))
+
+            # Single-key expected_signer rejects different re-signing key.
+            with self.assertRaisesRegex(ValueError, spki_b):
+                interop.export_interop_receipt(
+                    signed_a,
+                    signing_key=key_b,
+                    expected_signer=vk_a,
+                    server_attested=True,
+                    backend="vendored",
+                )
+
+            # Missing key refused before creation even with create_key=True.
+            with self.assertRaises(interop.SigningKeyError):
+                interop.export_interop_receipt(
+                    signed_a,
+                    signing_key=missing,
+                    expected_signer=vk_a,
+                    server_attested=True,
+                    create_key=True,
+                    backend="vendored",
+                )
+            self.assertFalse(missing.exists())
+
+            # Allowlist containing both input signer and re-signing key succeeds; third key fails.
+            allowlist = Path(td) / "allowlist.txt"
+            allowlist.write_text(f"{vk_a}\n{vk_b}\n", encoding="utf-8")
+            env = interop.export_interop_receipt(
+                signed_a,
+                signing_key=key_b,
+                expected_signer=allowlist,
+                server_attested=True,
+                timestamp="2026-12-27T00:00:00.000Z",
+                backend="vendored",
+            )
+            self.assertEqual(env["claim"]["receipt_role"], "server_attested")
+            with self.assertRaises(ValueError):
+                interop.export_interop_receipt(
+                    signed_a,
+                    signing_key=key_c,
+                    expected_signer=allowlist,
+                    server_attested=True,
+                    backend="vendored",
+                )
+
+            # Single key load for server_attested (no double read / TOCTOU swap window).
+            with mock.patch.object(
+                interop,
+                "get_or_create_signing_key",
+                wraps=interop.get_or_create_signing_key,
+            ) as load_spy:
+                interop.export_interop_receipt(
+                    signed_a,
+                    signing_key=key_b,
+                    expected_signer=allowlist,
+                    server_attested=True,
+                    timestamp="2026-12-27T00:00:00.000Z",
+                    backend="vendored",
+                )
+            self.assertEqual(load_spy.call_count, 1)
+
+
+class ProductionReadinessFixesTests(unittest.TestCase):
+    def test_action_md_cell_commonmark_and_refusal_table(self) -> None:
+        self.assertEqual(action._md_cell("test_a.py"), "`test_a.py`")
+        self.assertEqual(action._md_cell("a`b"), "`` a`b ``")
+        self.assertEqual(action._md_cell("`a``b`"), "``` `a``b` ```")
+        self.assertEqual(action._md_cell("a|b\nc\rd"), "`a\\|b c d`")
+        self.assertEqual(action._md_cell(" foo "), "`  foo  `")
+        self.assertEqual(action._md_cell(""), "")
+        self.assertEqual(action._md_cell(r"a\|b"), r"`a\\\|b`")
+
+        captured: list[str] = []
+        with (
+            tempfile.TemporaryDirectory() as td,
+            mock.patch.dict(
+                "os.environ",
+                {"JITTEST_BASE": "a" * 40, "JITTEST_HEAD": "b" * 40, "GITHUB_EVENT_PATH": "", "GITHUB_EVENT_NAME": ""},
+            ),
+            mock.patch("jittest.action._resolve_commit", side_effect=lambda repo, ref: ref),
+            mock.patch("jittest.action.get_changed_files", return_value=["tests/test_`a|b.py"]),
+            mock.patch("jittest.action.get_trust_context", return_value="fork"),
+            mock.patch("jittest.action.plan_sandbox", return_value=SandboxPlan(backend="none", mode="required")),
+            mock.patch("jittest.action.make_refusal_receipt", side_effect=OSError("disk full")),
+            mock.patch("jittest.action._report_summary", side_effect=lambda body, **kw: captured.append(body) or "ok"),
+        ):
+            rc = action.run_action(repo_path=td, policy="advisory", output_dir=Path(td) / "out")
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(captured), 1)
+        self.assertIn("`` tests/test_`a\\|b.py ``", captured[0])
+        self.assertTrue(any(line.rstrip().endswith("| - |") for line in captured[0].splitlines()))
+
+    def test_action_verify_one_guards_non_dict_artifact_json(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            test_file = Path(td) / "tests" / "test_ok.py"
+            test_file.parent.mkdir(parents=True)
+            test_file.write_text("def test_ok(): pass\n", encoding="utf-8")
+            out_dir = Path(td) / "out"
+
+            def fake_verify(**kwargs):
+                Path(kwargs["output_path"]).write_text("[]", encoding="utf-8")
+                return (
+                    {
+                        "schema_version": "2.1",
+                        "verdict": "proven_catch",
+                        "disposition": "catching",
+                        "proven_catch": True,
+                        "wall_clock_s": 0.1,
+                    },
+                    0,
+                )
+
+            with (
+                mock.patch.dict(
+                    "os.environ",
+                    {"JITTEST_BASE": "a" * 40, "JITTEST_HEAD": "b" * 40, "GITHUB_EVENT_PATH": "", "GITHUB_EVENT_NAME": "push"},
+                ),
+                mock.patch("jittest.action._resolve_commit", side_effect=lambda repo, ref: ref),
+                mock.patch("jittest.action.get_changed_files", return_value=["tests/test_ok.py"]),
+                mock.patch("jittest.action.get_trust_context", return_value="internal"),
+                mock.patch("jittest.action.plan_sandbox", return_value=SandboxPlan(backend="docker", mode="auto")),
+                mock.patch("jittest.action.verify_test", side_effect=fake_verify),
+                mock.patch("jittest.action.verify_receipt", return_value=SimpleNamespace(valid=True)),
+                mock.patch("jittest.action._report_summary", return_value="ok"),
+            ):
+                rc = action.run_action(repo_path=td, policy="advisory", output_dir=out_dir)
+        self.assertEqual(rc, 0)
+
+    def test_explain_provenance_flags_redaction_and_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            key = Path(td) / "k.pem"
+            rec = _make_sample_receipt("proven_catch", confined=True)
+            rec["provenance"].pop("repo_canonical", None)
+            rec["provenance"]["repo_path"] = r"C:\Users\alice\secret\repo"
+            rec_path = Path(td) / "r.json"
+            rec_path.write_text(json.dumps(sign_evidence(rec, key_path=key)), encoding="utf-8")
+
+            info = explain.explain_receipt(rec_path)
+            self.assertEqual(info["exit_code"], 0)
+            self.assertIn("<USER_DIR>", info["provenance"]["repo_canonical"])
+            self.assertNotIn("alice", info["provenance"]["repo_canonical"].lower())
+
+            for flag, bad_val in (
+                ("--expected-base", "0" * 40),
+                ("--expected-head", "0" * 40),
+                ("--expected-test-sha256", "0" * 64),
+                ("--expected-repo", "github.com/other/repo"),
+            ):
+                with self.subTest(flag=flag):
+                    import io
+                    from contextlib import redirect_stdout
+
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        rc = cli_main(["explain", str(rec_path), flag, bad_val, "--json"])
+                    self.assertEqual(rc, 6)
+                    self.assertEqual(json.loads(buf.getvalue())["code"], "provenance_mismatch")
+
+        # Precedence contract matches docs/ERRORS.md: 2 -> 4 -> 5 -> 6 -> 3 -> 7
+        errors_doc = (ROOT / "docs" / "ERRORS.md").read_text(encoding="utf-8")
+        self.assertIn("2 \u2192 4 \u2192 5 \u2192 6 \u2192 3 \u2192 7", errors_doc)
+        cases = [
+            (dict(signature_valid=False, schema_status="INVALID", semantic_valid=False, provenance_status="MISMATCH", signer_status="UNTRUSTED", execution_trust="UNCONFINED"), 2),
+            (dict(signature_valid=True, schema_status="INVALID", semantic_valid=False, provenance_status="MISMATCH", signer_status="UNTRUSTED", execution_trust="UNCONFINED"), 4),
+            (dict(signature_valid=True, schema_status="VALID", semantic_valid=False, provenance_status="MISMATCH", signer_status="UNTRUSTED", execution_trust="UNCONFINED"), 5),
+            (dict(signature_valid=True, schema_status="VALID", semantic_valid=True, provenance_status="MISMATCH", signer_status="UNTRUSTED", execution_trust="UNCONFINED"), 6),
+            (dict(signature_valid=True, schema_status="VALID", semantic_valid=True, provenance_status="MATCHED", signer_status="UNTRUSTED", execution_trust="UNCONFINED"), 3),
+            (dict(signature_valid=True, schema_status="VALID", semantic_valid=True, provenance_status="MATCHED", signer_status="TRUSTED", execution_trust="UNCONFINED"), 7),
+        ]
+        for kwargs, expected_rc in cases:
+            res = ReceiptVerificationResult(False, "r", **kwargs)
+            self.assertEqual(explain.exit_code_for(res, require_confined=True), expected_rc)
+
+    def test_telemetry_passes_base_dir_when_run_id_empty(self) -> None:
+        rep = Report(repo=".", base="main", head="HEAD", model="claude")
+        target = mock.Mock(symbol="f", file_path="src/f.py")
+        rs = mock.Mock(score=0.5)
+        with mock.patch("sys.stderr"):
+            _telemetry(
+                rep,
+                target,
+                rs,
+                attempt=1,
+                disposition="syntax_error",
+                candidate_source_path="/home/runner/work/secret-dir/deadbeef.py",
+                candidate_base_dir="/home/runner/work/secret-dir",
+            )
+            _telemetry(
+                rep,
+                target,
+                rs,
+                attempt=2,
+                disposition="syntax_error",
+                candidate_source_path=r"C:\Users\alice\.jittest\candidates\cafebabe.py",
+                candidate_base_dir=r"C:\Users\alice\.jittest\candidates",
+            )
+        self.assertEqual(rep.telemetry[0].candidate_source_path, "deadbeef.py")
+        self.assertEqual(rep.telemetry[1].candidate_source_path, "cafebabe.py")
+        self.assertEqual(
+            redact_candidate_path("cands/deadbeef.py", base_dir="./cands"),
+            "deadbeef.py",
+        )
+        self.assertEqual(
+            redact_candidate_path("/home/runner/work/secret/deadbeef.py", base_dir="/home/runner/work//secret"),
+            "deadbeef.py",
+        )
+
+    def test_eval_default_workdirs_use_tempfile_gettempdir(self) -> None:
+        import argparse
+
+        for mod, leaf in ((run_bugsinpy, "jittest-eval"), (ga73_smoke, "jittest-ga73-smoke")):
+            defaults: dict[str, object] = {}
+            orig_add = argparse.ArgumentParser.add_argument
+
+            def spy_add(
+                self_ap, *args, _defaults=defaults, _orig=orig_add, **kwargs
+            ):
+                if "--workdir" in args:
+                    _defaults["workdir"] = kwargs.get("default")
+                return _orig(self_ap, *args, **kwargs)
+
+            with (
+                mock.patch.object(argparse.ArgumentParser, "add_argument", spy_add),
+                mock.patch.object(argparse.ArgumentParser, "parse_args", side_effect=SystemExit(0)),
+                self.assertRaises(SystemExit),
+            ):
+                mod.main()
+            self.assertEqual(defaults["workdir"], Path(tempfile.gettempdir()) / leaf)
+
+    def test_ga73_pr_pilot_sanitizes_and_truncates_exception_message(self) -> None:
+        import io
+        from contextlib import redirect_stderr
+
+        with tempfile.TemporaryDirectory() as td:
+            out_path = Path(td) / "out.json"
+            secret = "sk-abcdefghijklmnopqrstuvwxyz123456"
+            boom = f"failed at /home/alice/secret/repo with {secret}\n" + ("x" * 400)
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.object(
+                    sys,
+                    "argv",
+                    ["ga73_pr_pilot.py", "--manifest", str(Path(td) / "m.json"), "--repo", td, "--out", str(out_path)],
+                ),
+                mock.patch.object(ga73_pr_pilot, "validate_manifest", side_effect=RuntimeError(boom)),
+                mock.patch.object(Path, "read_text", return_value="{}"),
+                redirect_stderr(stderr_buf),
+            ):
+                rc = ga73_pr_pilot.main()
+            self.assertEqual(rc, 1)
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["error_type"], "RuntimeError")
+            self.assertLessEqual(len(payload["error"]), 240)
+            self.assertNotIn("\n", payload["error"])
+            self.assertNotIn(secret, payload["error"])
+            self.assertNotIn("alice", payload["error"].lower())
+            self.assertIn("<USER_DIR>", payload["error"])
+            self.assertIn("[redacted by jittest]", payload["error"])
+            self.assertIn("error: RuntimeError:", stderr_buf.getvalue())
+
+    def test_redact_assignment_linear_time_on_long_identifier_runs(self) -> None:
+        import time
+
+        from jittest.redact import redact
+
+        for payload in ("q" * 20000, "token_" * 3000):
+            t0 = time.perf_counter()
+            self.assertEqual(redact(payload), payload)
+            self.assertLess(time.perf_counter() - t0, 0.5)
+        nested = redact('msg = "api_key=supersecret"')
+        self.assertNotIn("supersecret", nested)
+        self.assertIn("api_key=[redacted by jittest]", nested)
+        self.assertEqual(redact("my_token_auth_key=hunter2"), "my_token_auth_key=[redacted by jittest]")
 
 
 if __name__ == "__main__":

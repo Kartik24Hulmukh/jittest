@@ -60,6 +60,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -671,7 +672,7 @@ def main() -> int:
         description="Evaluate jittest against BugsInPy (inverted setup)")
     ap.add_argument("--bugsinpy", type=Path, required=True,
                     help="Path to a local clone of soarsmu/BugsInPy")
-    ap.add_argument("--workdir", type=Path, default=Path("/tmp/jittest-eval"))
+    ap.add_argument("--workdir", type=Path, default=Path(tempfile.gettempdir()) / "jittest-eval")
     ap.add_argument("--limit", type=int, default=50,
                     help="Maximum number of bugs to evaluate")
     ap.add_argument("--model", default=None,

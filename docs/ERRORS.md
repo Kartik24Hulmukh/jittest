@@ -16,8 +16,9 @@ table below is the single source of truth and is asserted by
 | 6 | `provenance_mismatch` | base/head/test/repo differ from what was expected | compare `--expected-base/--expected-head` with the PR SHAs |
 | 7 | `not_confined` | execution was not inside a sandbox boundary | rerun with `JITTEST_SANDBOX=required` on a runner with docker/podman/bubblewrap |
 
-Precedence is top-down: a tampered receipt is reported as `2` even if it is
-also unconfined.
+Precedence is `2 → 4 → 5 → 6 → 3 → 7` (tampered signature first, then schema,
+semantics, provenance, signer trust, and finally confinement): a tampered
+receipt is reported as `2` even if it is also unconfined.
 
 ## `jittest explain`
 

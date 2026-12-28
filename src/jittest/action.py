@@ -51,6 +51,26 @@ REFUSAL_DISPOSITIONS = {
 }
 
 
+def _md_cell(value: str) -> str:
+    """Format ``value`` as a valid CommonMark code span inside a GFM table cell."""
+    if not value:
+        return ""
+    clean = value.replace("\r", " ").replace("\n", " ")
+    # Ensure an odd number of backslashes before every '|' so GFM never splits the cell.
+    clean = re.sub(
+        r"(\\*)\|",
+        lambda m: m.group(1) + ("" if len(m.group(1)) % 2 == 0 else "\\") + r"\|",
+        clean,
+    )
+    if "`" in clean:
+        max_run = max(len(m.group(0)) for m in re.finditer(r"`+", clean))
+        fence = "`" * (max_run + 1)
+        return f"{fence} {clean} {fence}"
+    if clean.startswith(" ") and clean.endswith(" ") and clean.strip():
+        return f"` {clean} `"
+    return f"`{clean}`"
+
+
 def is_test_file(path_str: str) -> bool:
     posix = PurePosixPath(path_str.replace("\\", "/"))
     if posix.suffix != ".py":
@@ -406,8 +426,10 @@ def _run_action(
             "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
         ]
         for r in results:
+            art_raw = r.get("artifact") or ""
+            art_str = _md_cell(Path(art_raw).name) if art_raw else "-"
             table_lines.append(
-                f"| `{r['file']}` | `{base_sha[:8]}` | `{head_sha[:8]}` | `{r['verdict']}` | `{r['disposition']}` | {r['wall_clock_s']:.1f}s | `{Path(r['artifact']).name}` |"
+                f"| {_md_cell(str(r['file']))} | `{base_sha[:8]}` | `{head_sha[:8]}` | {_md_cell(str(r['verdict']))} | {_md_cell(str(r['disposition']))} | {r['wall_clock_s']:.1f}s | {art_str} |"
             )
         table_lines.append("")
         table_lines.append(
@@ -546,7 +568,11 @@ def _run_action(
         artifact = result.get("artifact")
         if artifact:
             with contextlib.suppress(OSError, ValueError, TypeError):
-                phases = json.loads(Path(artifact).read_text(encoding="utf-8")).get("verification_phases", [])
+                parsed = json.loads(Path(artifact).read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    raw_phases = parsed.get("verification_phases", [])
+                    if isinstance(raw_phases, list):
+                        phases = raw_phases
         _census.finish_candidate(
             index,
             disposition=result.get("_census_disposition", result["disposition"]),
@@ -573,15 +599,13 @@ def _run_action(
         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
 
-    def _md_cell(value: str) -> str:
-        return value.replace("`", "\\`").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
-
     for r in results:
-        v_str = f"**`{r['verdict']}`**" if r["proven_catch"] else f"`{r['verdict']}`"
+        v_cell = _md_cell(str(r["verdict"]))
+        v_str = f"**{v_cell}**" if r["proven_catch"] else v_cell
         art_raw = r.get("artifact") or ""
-        art_str = f"`{_md_cell(Path(art_raw).name)}`" if art_raw else "-"
+        art_str = _md_cell(Path(art_raw).name) if art_raw else "-"
         table_lines.append(
-            f"| `{_md_cell(str(r['file']))}` | `{base_sha[:8]}` | `{head_sha[:8]}` | {v_str} | `{r['disposition']}` | {r['wall_clock_s']:.1f}s | {art_str} |"
+            f"| {_md_cell(str(r['file']))} | `{base_sha[:8]}` | `{head_sha[:8]}` | {v_str} | {_md_cell(str(r['disposition']))} | {r['wall_clock_s']:.1f}s | {art_str} |"
         )
 
     table_lines.append("")

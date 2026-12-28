@@ -165,14 +165,9 @@ class TestSandboxAndProcHardening(unittest.TestCase):
         self.assertEqual(detail, "")
         self.assertEqual(sub.call_args.kwargs.get("timeout"), 20)
 
-    def test_unknown_sandbox_mode_logs_warning(self):
-        with (
-            mock.patch.object(S, "detect_backend", return_value="none"),
-            self.assertLogs(S.logger, level="WARNING") as cm,
-        ):
-            p = S.plan("requird", probe=False)
-        self.assertEqual(p.mode, "auto")
-        self.assertTrue(any("requird" in msg for msg in cm.output))
+    def test_unknown_sandbox_mode_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "requird"):
+            S.plan("requird", probe=False)
 
     def test_false_positives_classifies_timed_out(self):
         self.assertEqual(

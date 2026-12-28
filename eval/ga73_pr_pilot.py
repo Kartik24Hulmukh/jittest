@@ -17,7 +17,7 @@ from jittest.config import load_config  # noqa: E402
 from jittest.diff import extract_targets, git_diff  # noqa: E402
 from jittest.llm import build_llm  # noqa: E402
 from jittest.pipeline import run  # noqa: E402
-from jittest.redact import redact_paths  # noqa: E402
+from jittest.redact import redact, redact_paths  # noqa: E402
 from jittest.risk import rank  # noqa: E402
 
 MODEL = 'melious/glm-5.3-flash'
@@ -182,6 +182,9 @@ def main() -> int:
         )
     except Exception as exc:
         evidence['error_type'] = type(exc).__name__
+        safe_msg = redact(redact_paths(str(exc).replace('\r', ' ').replace('\n', ' '))).strip()[:240]
+        evidence['error'] = safe_msg
+        print(f"error: {type(exc).__name__}: {safe_msg}", file=sys.stderr)
     args.out.write_text(json.dumps(evidence, indent=2) + '\n', encoding='utf-8')
     print('Cohort qualified as screening proxy; independent labels still pending.' if evidence['collection_qualified']
           else 'Cohort qualification failed; raw refusals/outcomes retained.')

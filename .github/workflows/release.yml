@@ -36,7 +36,7 @@ jobs:
         # whose own suite failed (version drift). If a test leg is fork-context
         # sensitive, fix the test, never the gate.
         run: |
-          pip install -q '.[dev,melious]'
+          pip install -q '.[dev,melious,interop]'
           # Use pytest instead of unittest to avoid fork context issues
           PYTHONPATH=src python -m pytest tests/ -q --timeout=30 --tb=short
 

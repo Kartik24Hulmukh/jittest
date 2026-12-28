@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -230,9 +231,9 @@ def redact_candidate_path(path: str, base_dir: Path | str | None = None) -> str:
     """
     if not path:
         return ""
-    norm = path.replace("\\", "/")
+    norm = posixpath.normpath(path.replace("\\", "/"))
     if base_dir is not None and str(base_dir).strip():
-        base_norm = str(base_dir).replace("\\", "/").rstrip("/")
+        base_norm = posixpath.normpath(str(base_dir).replace("\\", "/")).rstrip("/")
         prefix = base_norm + "/"
         if norm.startswith(prefix):
             return norm[len(prefix):]
@@ -250,7 +251,8 @@ def _telemetry(report, target, rs, attempt, disposition,
                check_reason="", parse_error="",
                candidate_source_sha256="", candidate_source_path="",
                refusal_code="", sandbox_backend="",
-               sandbox_image_digest="", wall_clock_s=0.0) -> None:
+               sandbox_image_digest="", wall_clock_s=0.0,
+               candidate_base_dir: Path | str | None = None) -> None:
     """Emit one structured telemetry line and append to report.telemetry."""
     head_out = ""
     base_out = ""
@@ -288,7 +290,9 @@ def _telemetry(report, target, rs, attempt, disposition,
         check_reason=str(check_reason or "")[:300],
         parse_error=str(parse_error or "")[:300],
         candidate_source_sha256=candidate_source_sha256,
-        candidate_source_path=redact_candidate_path(candidate_source_path),
+        candidate_source_path=redact_candidate_path(
+            candidate_source_path, base_dir=candidate_base_dir
+        ),
         refusal_code=refusal_code,
         sandbox_backend=sandbox_backend,
         sandbox_image_digest=sandbox_image_digest,

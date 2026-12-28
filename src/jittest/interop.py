@@ -34,6 +34,7 @@ from .receipt import (
     _DEFAULT_KEY_PATH,
     CRYPTOGRAPHY,
     SigningKeyError,
+    _matches_signer,
     _reject_json_constant,
     _select_backend,
     get_or_create_signing_key,
@@ -91,12 +92,12 @@ def public_key_id_from_raw(pub_bytes: bytes) -> str:
     return "sha256:" + hashlib.sha256(SPKI_ED25519_PREFIX + pub_bytes).hexdigest()
 
 
-def export_public_key_spki_pem(
-    key_path: Path | str | None = None,
+def _load_existing_seed_and_pub(
+    key_path: Path | str | None,
     *,
     backend: str | None = None,
-) -> bytes:
-    """Return the SPKI PEM public key corresponding to an existing Ed25519 private key."""
+) -> tuple[bytes, bytes]:
+    """Load an existing Ed25519 private key seed and its raw 32-byte public key."""
     resolved = _resolve_key_path(key_path)
     if not resolved.is_file():
         raise SigningKeyError(f"signing key not found: {resolved}")
@@ -108,10 +109,19 @@ def export_public_key_spki_pem(
             encoding=serialization.Encoding.Raw,
             format=serialization.PublicFormat.Raw,
         )
-    elif chosen == CRYPTOGRAPHY:
+        return seed, pub_bytes
+    if chosen == CRYPTOGRAPHY:
         raise SigningKeyError("cryptography backend requested but not installed")
-    else:
-        pub_bytes = _ed25519.secret_to_public(seed)
+    return seed, _ed25519.secret_to_public(seed)
+
+
+def export_public_key_spki_pem(
+    key_path: Path | str | None = None,
+    *,
+    backend: str | None = None,
+) -> bytes:
+    """Return the SPKI PEM public key corresponding to an existing Ed25519 private key."""
+    _, pub_bytes = _load_existing_seed_and_pub(key_path, backend=backend)
     der = SPKI_ED25519_PREFIX + pub_bytes
     body = base64.encodebytes(der).decode("ascii").strip()
     return f"-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----\n".encode("ascii")
@@ -147,7 +157,12 @@ def build_interop_claim(
     replay_evidence_sha256: str | None = None,
     timestamp: str | None = None,
 ) -> dict[str, Any]:
-    """Build a BoundaryAttest Interop v0.2 claim without host-path metadata."""
+    """Build a BoundaryAttest Interop v0.2 claim without host-path metadata.
+
+    When ``source_verifying_key`` is provided, ``metadata["source_verifying_key_sha256"]``
+    is the SHA-256 hex digest of its lowercase ASCII hex string (not the raw
+    32-byte key and not the SPKI-DER ``public_key_id``).
+    """
     if receipt_role not in ("client_observed", "server_attested"):
         raise ValueError(f"unsupported receipt_role: {receipt_role}")
     raw_prov = receipt.get("provenance")
@@ -190,6 +205,35 @@ def build_interop_claim(
     return claim
 
 
+def _sign_claim_with_seed(
+    claim: dict[str, Any],
+    seed: bytes,
+    *,
+    backend: str | None = None,
+    payload: bytes | None = None,
+) -> dict[str, Any]:
+    """Sign ``claim`` over JCS bytes with an already-loaded Ed25519 seed."""
+    jcs_bytes = canonical_bytes(claim) if payload is None else payload
+    chosen = _select_backend(backend)
+    if chosen == CRYPTOGRAPHY and _HAS_CRYPTOGRAPHY:
+        priv = ed25519.Ed25519PrivateKey.from_private_bytes(seed)
+        sig_bytes = priv.sign(jcs_bytes)
+        pub_bytes = priv.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+    elif chosen == CRYPTOGRAPHY:
+        raise SigningKeyError("cryptography backend requested but not installed")
+    else:
+        sig_bytes = _ed25519.sign(seed, jcs_bytes)
+        pub_bytes = _ed25519.secret_to_public(seed)
+    return {
+        "claim": claim,
+        "signature": base64.b64encode(sig_bytes).decode("ascii"),
+        "public_key_id": public_key_id_from_raw(pub_bytes),
+    }
+
+
 def sign_interop_claim(
     claim: dict[str, Any],
     *,
@@ -205,24 +249,7 @@ def sign_interop_claim(
         )
     payload = canonical_bytes(claim)
     seed = get_or_create_signing_key(resolved)
-    chosen = _select_backend(backend)
-    if chosen == CRYPTOGRAPHY and _HAS_CRYPTOGRAPHY:
-        priv = ed25519.Ed25519PrivateKey.from_private_bytes(seed)
-        sig_bytes = priv.sign(payload)
-        pub_bytes = priv.public_key().public_bytes(
-            encoding=serialization.Encoding.Raw,
-            format=serialization.PublicFormat.Raw,
-        )
-    elif chosen == CRYPTOGRAPHY:
-        raise SigningKeyError("cryptography backend requested but not installed")
-    else:
-        sig_bytes = _ed25519.sign(seed, payload)
-        pub_bytes = _ed25519.secret_to_public(seed)
-    return {
-        "claim": claim,
-        "signature": base64.b64encode(sig_bytes).decode("ascii"),
-        "public_key_id": public_key_id_from_raw(pub_bytes),
-    }
+    return _sign_claim_with_seed(claim, seed, backend=backend, payload=payload)
 
 
 def export_interop_receipt(
@@ -245,7 +272,14 @@ def export_interop_receipt(
     backend: str | None = None,
     timestamp: str | None = None,
 ) -> dict[str, Any]:
-    """Verify a jittest receipt and export a signed BoundaryAttest v0.2 envelope."""
+    """Verify a jittest receipt and export a signed BoundaryAttest v0.2 envelope.
+
+    When ``server_attested=True``, both the input receipt signer and the
+    re-signing ``signing_key`` must match ``expected_signer`` (via
+    ``jittest.receipt._matches_signer`` using raw Ed25519 key hex, 16-hex
+    raw-key fingerprint, or an allowlist file); missing keys are refused
+    before creation.
+    """
     if fmt != "boundaryattest-v0.2":
         raise ValueError(f"unsupported interop format: {fmt}")
 
@@ -282,10 +316,20 @@ def export_interop_receipt(
     if not res.valid:
         raise ValueError(f"refusing to export invalid receipt: {res.reason}")
 
+    re_seed: bytes | None = None
     if server_attested:
         if not expected_signer or res.signer_status != "TRUSTED":
             raise ValueError(
                 "server_attested role requires expected_signer matching a TRUSTED signer"
+            )
+        re_seed, re_pub = _load_existing_seed_and_pub(signing_key, backend=backend)
+        re_key_hex = re_pub.hex()
+        re_fp = hashlib.sha256(re_pub).hexdigest()[:16]
+        if not _matches_signer(str(expected_signer), re_key_hex, re_fp):
+            re_spki_id = public_key_id_from_raw(re_pub)
+            raise ValueError(
+                "server_attested role requires re-signing key to match expected_signer "
+                f"(re-signing key id {re_spki_id}, fingerprint {re_fp})"
             )
         role = "server_attested"
     else:
@@ -315,6 +359,8 @@ def export_interop_receipt(
         replay_evidence_sha256=replay_evidence_sha256,
         timestamp=timestamp,
     )
+    if re_seed is not None:
+        return _sign_claim_with_seed(claim, re_seed, backend=backend)
     return sign_interop_claim(
         claim,
         key_path=signing_key,

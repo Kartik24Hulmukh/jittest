@@ -83,11 +83,14 @@ _PEM = re.compile(
 # real credential to a secret scanner (GitGuardian flagged them - correctly).
 # The name is kept so the reviewer can see WHAT was withheld; only the value
 # is masked.
+# Anchored + atomic + possessive so non-matching identifier runs scan in O(N)
+# instead of backtracking quadratically inside _ASSIGNMENT. Requires Python 3.11+.
 _NAME = (
-    r"[A-Za-z0-9_.\-]*"
+    r"(?<![A-Za-z0-9_.\-])"
+    r"(?>[A-Za-z0-9_.\-]*?"
     r"(?:API_?KEY|SECRET|PASSWORD|PASSWD|TOKEN|CREDENTIAL|PRIVATE_?KEY"
     r"|SESSION|COOKIE|AUTH|NVAPI|ACCESS_?KEY|CLIENT_?SECRET)"
-    r"[A-Za-z0-9_.\-]*"
+    r"[A-Za-z0-9_.\-]*+)"
 )
 
 # name=value / name: value, optionally quoted. Stops at the closing quote when

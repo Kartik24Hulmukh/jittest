@@ -210,6 +210,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     xp.add_argument("artifact", help="path to evidence JSON artifact")
     xp.add_argument("--expected-signer", default=None)
+    xp.add_argument("--expected-base", default=None, help="expected PR base commit SHA")
+    xp.add_argument("--expected-head", default=None, help="expected PR head commit SHA")
+    xp.add_argument(
+        "--expected-test-sha256", default=None, help="expected test file source SHA-256"
+    )
+    xp.add_argument(
+        "--expected-repo", default=None, help="expected repository path, canonical identity, or URL"
+    )
     xp.add_argument("--strict-signer", action="store_true")
     xp.add_argument("--require-confined", action="store_true")
     xp.add_argument("--json", dest="as_json", action="store_true")
@@ -788,6 +796,10 @@ def _cmd_explain(args: argparse.Namespace) -> int:
     info = explain_receipt(
         Path(args.artifact).resolve(),
         expected_signer=args.expected_signer,
+        expected_base=args.expected_base,
+        expected_head=args.expected_head,
+        expected_test_sha256=args.expected_test_sha256,
+        expected_repo=args.expected_repo,
         strict_signer=bool(args.strict_signer),
         require_confined=bool(args.require_confined),
     )

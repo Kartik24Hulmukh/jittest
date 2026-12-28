@@ -353,8 +353,7 @@ def plan(mode: str, preferred: str = "", image: str = DEFAULT_IMAGE,
     """
     mode = (mode or "auto").strip().lower()
     if mode not in MODES:
-        logger.warning("Unknown sandbox mode %r; falling back to 'auto'", mode)
-        mode = "auto"
+        raise ValueError(f"Unknown sandbox mode {mode!r}; expected one of {sorted(MODES)}")
     runtime_image = (runtime_image or "").strip()
     if runtime_image:
         # Option C: a digest-pinned trusted image replaces the stock image for
