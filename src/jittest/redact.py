@@ -40,7 +40,7 @@ _WIN_USER_DIR = re.compile(
     r"(?<![A-Za-z0-9_])[A-Za-z]:(?:/|\\\\|\\)(?:[Uu]sers|home)(?:/|\\\\|\\)[^/\\:\s\"'<>,;)\]?#&]+"
 )
 _POSIX_USER_DIR = re.compile(
-    r"(?<![A-Za-z0-9_.-])/(?:home|[Uu]sers)/[^/\\:\s\"'<>,;)\]?#&]+"
+    r"(?<![A-Za-z0-9_.-])(?:/System/Volumes/Data)?/(?:home|[Uu]sers)/[^/\\:\s\"'<>,;)\]?#&]+"
 )
 _HTTP_URL_PATH_PREFIX = re.compile(r"https?://[^\s\"'<>?=&#]*$", re.IGNORECASE)
 

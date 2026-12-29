@@ -64,6 +64,7 @@ class TestPathRedaction(unittest.TestCase):
         cases = [
             (f"{_LH}/alice/work/repo", f"{USER_DIR_MASK}/work/repo"),
             (f"{_MH}/bob/projects/app", f"{USER_DIR_MASK}/projects/app"),
+            (f"/System/Volumes/Data{_LH}/runner/work/demo", f"{USER_DIR_MASK}/work/demo"),
             (f"{_WH_F}/carol/dev/repo", f"{USER_DIR_MASK}/dev/repo"),
             ("C:\\Users\\dave\\dev\\repo", f"{USER_DIR_MASK}\\dev\\repo"),
             (f"https://github.com{_UU}/octocat", f"https://github.com{_UU}/octocat"),
