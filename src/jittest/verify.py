@@ -929,9 +929,11 @@ def verify_test(
                             kind, output_path, timeout_s, reruns, no_sandbox, sandbox_mode,
                             signing_key_path, _census=census)
     except BaseException as exc:
-        disposition = ("refused_" + exc.reason.code if isinstance(exc, VerifyRefusalError)
-                       else "interrupted" if isinstance(exc, (KeyboardInterrupt, SystemExit))
-                       else "execution_exception")
+        disposition = redact_paths(
+            "refused_" + exc.reason.code if isinstance(exc, VerifyRefusalError)
+            else "interrupted" if isinstance(exc, (KeyboardInterrupt, SystemExit))
+            else "execution_exception"
+        )
         census.finish_candidate(0, disposition=disposition,
                                 phases=_redact_value(getattr(exc, "verification_phases", []) or census.phases),
                                 error_type=type(exc).__name__)
@@ -994,17 +996,17 @@ def _verify_test(
         test_path = repo_path / test_path
 
     if not test_path.exists():
-        raise VerifyRefusalError(f"test file not found: {test_path}")
+        raise VerifyRefusalError(f"test file not found: {redact_paths(str(test_path))}")
 
     resolved_test = test_path.resolve()
     if not resolved_test.is_file():
-        raise VerifyRefusalError(f"test path is not a regular file: {test_path}")
+        raise VerifyRefusalError(f"test path is not a regular file: {redact_paths(str(test_path))}")
 
     try:
         if not resolved_test.is_relative_to(repo_path):
-            raise VerifyRefusalError(f"test path is outside repository: {test_path}")
+            raise VerifyRefusalError(f"test path is outside repository: {redact_paths(str(test_path))}")
     except (ValueError, AttributeError):
-        raise VerifyRefusalError(f"test path is outside repository: {test_path}") from None
+        raise VerifyRefusalError(f"test path is outside repository: {redact_paths(str(test_path))}") from None
 
     test_path = resolved_test
     test_bytes = test_path.read_bytes()

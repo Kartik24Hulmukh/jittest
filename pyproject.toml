@@ -49,9 +49,6 @@ jittest = "jittest.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/jittest"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"schemas/receipt-2.1.schema.json" = "jittest/schemas/receipt-2.1.schema.json"
-
 [tool.hatch.build.targets.sdist]
 include = ["src/", "schemas/", "tests/", "docs/", "eval/", "scripts/", "action.yml", "hatch_build.py", "build_identity.py", "CITATION.cff", "README.md", "LICENSE", "CHANGELOG.md"]
 

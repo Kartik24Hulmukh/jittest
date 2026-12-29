@@ -71,7 +71,9 @@ jobs:
               raise SystemExit("Real-daemon cleanup proof must run and pass, never skip")
           PY
       - name: Public verify per-phase enforcement on the real daemon
-        run: python scripts/prove_phase_boundaries.py --out phase-boundaries-proof.json
+        run: |
+          docker pull docker.io/library/python@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b
+          python scripts/prove_phase_boundaries.py --out phase-boundaries-proof.json
       - name: Show the record
         if: always()
         run: cat option-c-proof.json || true

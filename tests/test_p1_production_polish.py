@@ -33,10 +33,10 @@ class TestPackagingConfig(unittest.TestCase):
         data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         wheel = data["tool"]["hatch"]["build"]["targets"]["wheel"]
         sdist = data["tool"]["hatch"]["build"]["targets"]["sdist"]
-        self.assertEqual(
-            wheel["force-include"]["schemas/receipt-2.1.schema.json"],
-            "jittest/schemas/receipt-2.1.schema.json",
-        )
+        self.assertNotIn("force-include", wheel)
+        hook = (ROOT / "hatch_build.py").read_text(encoding="utf-8")
+        self.assertIn("schemas/receipt-2.1.schema.json", hook)
+        self.assertIn("jittest/schemas/receipt-2.1.schema.json", hook)
         self.assertIn("schemas/", sdist["include"])
         self.assertIn("CITATION.cff", sdist["include"])
 

@@ -36,7 +36,14 @@ class CustomBuildHook(BuildHookInterface):
         path.write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
         destination = ("src/jittest/_build_provenance.json" if self.target_name == "sdist"
                        else "jittest/_build_provenance.json")
-        build_data.setdefault("force_include", {})[str(path)] = destination
+        force_include = build_data.setdefault("force_include", {})
+        force_include[str(path)] = destination
+        # Bundle schema into non-editable wheels only; Hatchling copies pyproject
+        # wheel.force-include into editable wheels too, violating PEP 660 checks.
+        if self.target_name == "wheel":
+            force_include[str(root / "schemas/receipt-2.1.schema.json")] = (
+                "jittest/schemas/receipt-2.1.schema.json"
+            )
 
     def finalize(self, version, build_data, artifact_path):
         try:

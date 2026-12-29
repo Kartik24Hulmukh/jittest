@@ -103,9 +103,10 @@ class TestReceiptNonFiniteAndBlankReason(unittest.TestCase):
     def test_verify_receipt_never_returns_blank_signature_error_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / "ed25519.pem"
-            signed = receipt.sign_evidence({"schema_version": 1, "x": 1}, key_path=key, backend=receipt.CRYPTOGRAPHY)
+            backend = receipt.CRYPTOGRAPHY if receipt.HAS_CRYPTOGRAPHY else receipt.VENDORED
+            signed = receipt.sign_evidence({"schema_version": 1, "x": 1}, key_path=key, backend=backend)
             signed["x"] = 2
-            res = receipt.verify_receipt(signed, backend=receipt.CRYPTOGRAPHY)
+            res = receipt.verify_receipt(signed, backend=backend)
             self.assertFalse(res.valid)
             self.assertEqual(res.schema_status, "INVALID")
             self.assertTrue(res.reason.startswith("signature_verification_failed: "))
