@@ -1,0 +1,8 @@
+# Historical synthetic unit-test fixtures (mock dummy tokens, never real secrets).
+91341d5c81648242e6d8c1fc835e2d6f54dad569:tests/test_wave3_isolation.py:generic-api-key:181
+91341d5c81648242e6d8c1fc835e2d6f54dad569:tests/test_wave3_isolation.py:generic-api-key:207
+e27370b33b3e5263f9cef74b5445caa22945fadd:tests/test_wave3_isolation.py:generic-api-key:72
+64525a8c7750f0df81f35a4b55cffb79770843ff:tests/test_redaction.py:generic-api-key:101
+64525a8c7750f0df81f35a4b55cffb79770843ff:tests/test_redaction.py:generic-api-key:163
+2babf4b5e57767aad6d6ea18f929ae8862cb1882:tests/test_redaction.py:generic-api-key:88
+2babf4b5e57767aad6d6ea18f929ae8862cb1882:tests/test_redaction.py:generic-api-key:150

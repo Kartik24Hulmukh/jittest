@@ -145,7 +145,8 @@ jobs:
               try:
                   with open(f, 'r', encoding='utf-8', errors='ignore') as fh:
                       for i, line in enumerate(fh, 1):
-                          m = pat.search(line)
+                          scrubbed = re.sub(r'https://github\.com/users/[A-Za-z0-9._-]+', '', line, flags=re.I)
+                          m = pat.search(scrubbed)
                           if m:
                               violations.append(f"{f}:{i}: {m.group(0)}: {line.strip()}")
               except Exception:

@@ -1,0 +1,14 @@
+# Surgical allowlist for public cryptographic metadata and cache hashes only.
+# Default gitleaks rules remain fully enabled for every other key/value.
+title = "jittest gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public Ed25519 verifying keys and deterministic cache hash keys"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = [
+  '''^"?(?:verifying_key|cache_key)"?\s*:\s*"[0-9a-fA-F]{16,128}"?$''',
+]
