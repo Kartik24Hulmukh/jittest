@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .receipt import ReceiptVerificationResult, verify_receipt
+from .redact import redact_paths
 
 __all__ = ["EXIT_CODES", "HINTS", "exit_code_for", "explain_receipt", "render_text"]
 
@@ -85,6 +86,10 @@ def explain_receipt(
     artifact: Path | str,
     *,
     expected_signer: str | None = None,
+    expected_base: str | None = None,
+    expected_head: str | None = None,
+    expected_test_sha256: str | None = None,
+    expected_repo: str | None = None,
     strict_signer: bool = False,
     require_confined: bool = False,
 ) -> dict[str, Any]:
@@ -93,6 +98,10 @@ def explain_receipt(
     res = verify_receipt(
         path,
         expected_signer=expected_signer,
+        expected_base=expected_base,
+        expected_head=expected_head,
+        expected_test_sha256=expected_test_sha256,
+        expected_repo=expected_repo,
         strict_signer=strict_signer,
         require_confined=require_confined,
     )
@@ -126,7 +135,11 @@ def explain_receipt(
             "execution_trust": res.execution_trust,
         },
         "provenance": {
-            "repo_canonical": prov.get("repo_canonical") or prov.get("repo_path"),
+            "repo_canonical": prov.get("repo_canonical") or (
+                redact_paths(prov["repo_path"])
+                if isinstance(prov.get("repo_path"), str)
+                else prov.get("repo_path")
+            ),
             "base_sha": prov.get("base_sha"),
             "head_sha": prov.get("head_sha"),
             "test_file_name": prov.get("test_file_name"),

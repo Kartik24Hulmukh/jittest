@@ -1,6 +1,6 @@
 name: 'jittest verify'
 description: 'Verify new or modified tests across paired PR base and head commits with Ed25519 signed receipts.'
-author: 'jittest'
+author: 'Kartik Hulmukh'
 branding:
   icon: 'check-circle'
   color: 'blue'
@@ -22,10 +22,6 @@ inputs:
     description: 'Exit policy: advisory (default), strict, or block-on-refusal'
     required: false
     default: 'advisory'
-  budget:
-    description: 'Per-PR cost ceiling in USD'
-    required: false
-    default: '1.00'
   output-dir:
     description: 'Output directory for evidence JSON artifacts'
     required: false
@@ -70,7 +66,6 @@ runs:
         JITTEST_PR_NUMBER: ${{ inputs.pr-number }}
         JITTEST_SANDBOX_MODE: ${{ inputs.sandbox-mode }}
         JITTEST_POLICY: ${{ inputs.policy }}
-        JITTEST_BUDGET: ${{ inputs.budget }}
         JITTEST_OUTPUT_DIR: ${{ inputs.output-dir }}
       run: |
         if [ -f "${RUNNER_TEMP}/jittest-action-venv/bin/python" ]; then

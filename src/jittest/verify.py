@@ -53,6 +53,7 @@ from .execute import (
 from .execution_paths import contained_execution_path, relative_execution_path
 from .github import fetch_pr_base_head
 from .receipt import get_repo_canonical, sign_evidence
+from .redact import redact_paths
 from .results import AttemptCensus
 from .sandbox import SandboxPlan, SandboxUnavailable, load_runtime_image, validate_image_ref
 from .sandbox import plan as plan_sandbox
@@ -221,6 +222,7 @@ def _get_git_sha(repo_path: Path, ref: str) -> str:
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         return res.stdout.strip()
     except Exception:
@@ -236,6 +238,7 @@ def _get_git_branch(repo_path: Path) -> str:
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         return res.stdout.strip()
     except Exception:
@@ -264,6 +267,7 @@ def _get_git_dirty(repo_path: Path) -> bool:
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         return bool(res.stdout.strip())
     except Exception:
@@ -314,6 +318,18 @@ def _refusal_phase_history(records: list[dict[str, Any]]) -> list[dict[str, Any]
         safe["refused"] = "refusal" in record or record.get("refused") is True
         result.append(safe)
     return result
+
+
+def _redact_value(val: Any) -> Any:
+    if isinstance(val, (str, Path)):
+        return redact_paths(str(val).replace("\\", "/"))
+    if isinstance(val, dict):
+        return {dk: _redact_value(dv) for dk, dv in val.items()}
+    if isinstance(val, list):
+        return [_redact_value(item) for item in val]
+    if isinstance(val, tuple):
+        return tuple(_redact_value(item) for item in val)
+    return val
 
 
 def make_refusal_receipt(
@@ -380,12 +396,12 @@ def make_refusal_receipt(
         "base_reproduced": False,
         "base_failure_kind": "none",
         "disposition": disposition_val,
-        "refusal": ref_obj.to_dict(),
+        "refusal": _redact_value(ref_obj.to_dict()),
         "exclude_newer_cutoff": None,
         "interpreter_version": None,
         "resolved_versions": None,
         "provenance": {
-            "repo_path": re.sub(r"^[a-zA-Z]:/[Uu]sers/[^/]+", "<USER_DIR>", str(repo).replace("\\", "/")),
+            "repo_path": redact_paths(str(repo).replace("\\", "/")),
             "repo_canonical": repo_canonical,
             "base_sha": resolved_base,
             "head_sha": resolved_head,
@@ -419,7 +435,7 @@ def make_refusal_receipt(
     }
 
     if verification_phases is not None:
-        receipt["verification_phases"] = _refusal_phase_history(verification_phases)
+        receipt["verification_phases"] = _redact_value(_refusal_phase_history(verification_phases))
 
     signed = sign_evidence(receipt, key_path=signing_key_path)
     if output_path is not None:
@@ -459,6 +475,7 @@ def _verify_pass_to_pass(
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         res_h = subprocess.run(
             ["git", "-C", str(repo_path), "ls-tree", "-r", "--name-only", resolved_head],
@@ -467,6 +484,7 @@ def _verify_pass_to_pass(
             errors="replace",
             check=True,
             env=git_env(),
+            timeout=60,
         )
         base_files = set(res_b.stdout.splitlines())
         head_files = set(res_h.stdout.splitlines())
@@ -903,7 +921,7 @@ def verify_test(
         pass
     census = AttemptCensus(Path(output_path).resolve().parent / "census" if output_path else None,
                            entrypoint="verify")
-    census.select([AttemptCensus.candidate(selector=selector, base=None, head=None,
+    census.select([AttemptCensus.candidate(selector=redact_paths(selector), base=None, head=None,
                   source=source, base_ref=base_ref, head_ref=head_ref)])
     census.start_candidate(0)
     try:
@@ -911,11 +929,13 @@ def verify_test(
                             kind, output_path, timeout_s, reruns, no_sandbox, sandbox_mode,
                             signing_key_path, _census=census)
     except BaseException as exc:
-        disposition = ("refused_" + exc.reason.code if isinstance(exc, VerifyRefusalError)
-                       else "interrupted" if isinstance(exc, (KeyboardInterrupt, SystemExit))
-                       else "execution_exception")
+        disposition = redact_paths(
+            "refused_" + exc.reason.code if isinstance(exc, VerifyRefusalError)
+            else "interrupted" if isinstance(exc, (KeyboardInterrupt, SystemExit))
+            else "execution_exception"
+        )
         census.finish_candidate(0, disposition=disposition,
-                                phases=getattr(exc, "verification_phases", []) or census.phases,
+                                phases=_redact_value(getattr(exc, "verification_phases", []) or census.phases),
                                 error_type=type(exc).__name__)
         census.finish("interrupted" if isinstance(exc, (KeyboardInterrupt, SystemExit)) else "failed")
         raise
@@ -976,17 +996,17 @@ def _verify_test(
         test_path = repo_path / test_path
 
     if not test_path.exists():
-        raise VerifyRefusalError(f"test file not found: {test_path}")
+        raise VerifyRefusalError(f"test file not found: {redact_paths(str(test_path))}")
 
     resolved_test = test_path.resolve()
     if not resolved_test.is_file():
-        raise VerifyRefusalError(f"test path is not a regular file: {test_path}")
+        raise VerifyRefusalError(f"test path is not a regular file: {redact_paths(str(test_path))}")
 
     try:
         if not resolved_test.is_relative_to(repo_path):
-            raise VerifyRefusalError(f"test path is outside repository: {test_path}")
+            raise VerifyRefusalError(f"test path is outside repository: {redact_paths(str(test_path))}")
     except (ValueError, AttributeError):
-        raise VerifyRefusalError(f"test path is outside repository: {test_path}") from None
+        raise VerifyRefusalError(f"test path is outside repository: {redact_paths(str(test_path))}") from None
 
     test_path = resolved_test
     test_bytes = test_path.read_bytes()
@@ -1344,14 +1364,8 @@ def _verify_test(
     catch_direction = catch_direction_for(verdict_class)
     exit_code = exit_code_for(verdict_class)
 
-    base_env_dict = {
-        k: str(v).replace("\\", "/") if isinstance(v, (str, Path)) else v
-        for k, v in (base_env_info or {}).items()
-    }
-    head_env_dict = {
-        k: str(v).replace("\\", "/") if isinstance(v, (str, Path)) else v
-        for k, v in (head_env_info or {}).items()
-    }
+    base_env_dict = {k: _redact_value(v) for k, v in (base_env_info or {}).items()}
+    head_env_dict = {k: _redact_value(v) for k, v in (head_env_info or {}).items()}
 
     base_exec_dict = {
         "outcome": base_run.outcome.name if base_run else "NOTRUN",
@@ -1386,9 +1400,9 @@ def _verify_test(
         "interpreter_version": base_env_info.get("interpreter_version") if base_env_info else None,
         "resolved_versions": base_env_info.get("resolved_versions") if base_env_info else None,
         "inventory_probed": (base_env_info.get("inventory_probed") if base_env_info and "inventory_probed" in base_env_info else None),
-        "inventory_note": (base_env_info.get("inventory_note") if base_env_info else None),
+        "inventory_note": _redact_value(base_env_info.get("inventory_note")) if base_env_info else None,
         "provenance": {
-            "repo_path": re.sub(r"^[a-zA-Z]:/[Uu]sers/[^/]+", "<USER_DIR>", str(repo_path).replace("\\", "/")),
+            "repo_path": redact_paths(str(repo_path).replace("\\", "/")),
             "repo_canonical": get_repo_canonical(repo_path),
             "base_sha": resolved_base,
             "head_sha": resolved_head,
@@ -1410,9 +1424,10 @@ def _verify_test(
     }
 
     # Additive, optional P0 blocks (schema 2.1 permits extra top-level objects).
-    evidence_dict["verification_phases"] = phase_records
+    redacted_phases = _redact_value(phase_records)
+    evidence_dict["verification_phases"] = redacted_phases
     # Preserve legacy aliases with their original, explicitly limited scope.
-    for phase_record in phase_records:
+    for phase_record in redacted_phases:
         if phase_record["phase"] == "base" and phase_record.get("readiness", {}).get("reason") != "no_supported_requirements_manifest":
             evidence_dict["readiness"] = phase_record["readiness"]
         if phase_record["phase"] == "head" and "output_guard" in phase_record:
@@ -1436,11 +1451,12 @@ def _verify_test(
             err_msgs.append(f"base: {base_err}")
         if head_err:
             err_msgs.append(f"head: {head_err}")
-        evidence_dict["error"] = "; ".join(err_msgs)
+        evidence_dict["error"] = redact_paths("; ".join(err_msgs))
 
     if _census is not None:
-        _census.finish_candidate(0, disposition=evidence_dict["disposition"], phases=phase_records,
-                                 artifact=str(output_path) if output_path else None)
+        redacted_artifact = redact_paths(str(output_path).replace("\\", "/")) if output_path else None
+        _census.finish_candidate(0, disposition=evidence_dict["disposition"], phases=redacted_phases,
+                                 artifact=redacted_artifact)
         evidence_dict["attempt_census"] = _census.finish()
 
     # Cryptographically sign the evidence dictionary with Ed25519 key

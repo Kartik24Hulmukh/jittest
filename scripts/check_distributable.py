@@ -29,6 +29,12 @@ def reconcile(wheel: Path, root: Path = ROOT) -> dict[str, str]:
         for p in (root / "src/jittest").rglob("*")
         if p.is_file() and IDENTITY.is_build_input(p.relative_to(root).as_posix())
     }
+    if (root / "schemas").is_dir():
+        source.update({
+            "jittest/schemas/" + p.relative_to(root / "schemas").as_posix(): p.read_bytes()
+            for p in (root / "schemas").rglob("*")
+            if p.is_file() and IDENTITY.is_build_input(p.relative_to(root).as_posix())
+        })
     with zipfile.ZipFile(wheel) as archive:
         packaged = {n: archive.read(n) for n in archive.namelist()
                     if n.startswith("jittest/") and not n.endswith("/")
@@ -63,6 +69,15 @@ def reconcile_sdist(sdist: Path, wheel: Path) -> dict:
             if len(parts) >= 4 and parts[1:3] == ("src", "jittest") and member.isfile():
                 name = "/".join(parts[2:])
                 if IDENTITY.is_build_input(relative) or name == "jittest/_build_provenance.json":
+                    if name in sources:
+                        raise ValueError("duplicate source archive member")
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise ValueError("missing source archive package input")
+                    sources[name] = stream.read()
+            elif len(parts) >= 3 and parts[1] == "schemas" and member.isfile():
+                name = "jittest/" + relative
+                if IDENTITY.is_build_input(relative):
                     if name in sources:
                         raise ValueError("duplicate source archive member")
                     stream = archive.extractfile(member)
@@ -110,7 +125,8 @@ def rehearse_receipts(python: Path, work: Path, env: dict, expected_build: dict 
 
     def command(args, expected=0, cwd=work):
         result = subprocess.run(args, cwd=cwd, env=env, timeout=60,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True,
+                                encoding="utf-8", errors="replace")
         if result.returncode != expected:
             raise ValueError(f"rehearsal expected exit {expected}, got {result.returncode}: "
                              f"{result.stderr[-500:]}")
@@ -189,7 +205,8 @@ def rehearse_receipts(python: Path, work: Path, env: dict, expected_build: dict 
     action_head = git("rev-parse", "HEAD")
     action_env["JITTEST_HEAD"] = action_head
     result = subprocess.run([str(python), "-m", "jittest.action"], cwd=work,
-                            env=action_env, timeout=60, capture_output=True, text=True)
+                            env=action_env, timeout=60, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
     if result.returncode != 0:
         raise ValueError("installed Action census rehearsal failed: " + result.stderr[-500:])
     action_snapshots = list((work / "action-evidence" / "census").glob("*/snapshot.json"))
@@ -248,12 +265,14 @@ def main() -> int:
         for command in (["--version"], ["verify", "--help"], ["verify-receipt", "--help"]):
             result = subprocess.run([str(python), "-m", "jittest", *command],
                                     cwd=work, env=env, check=True, timeout=30,
-                                    capture_output=True, text=True)
+                                    capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace")
             if command == ["--version"] and version not in result.stdout:
                 raise ValueError("installed version mismatch")
         probe = subprocess.run(
             [str(python), "-c", "import jittest; print(jittest.__file__)"],
-            cwd=work, env=env, check=True, timeout=30, capture_output=True, text=True)
+            cwd=work, env=env, check=True, timeout=30, capture_output=True, text=True,
+            encoding="utf-8", errors="replace")
         if str(work / "venv") not in probe.stdout:
             raise ValueError("source checkout shadowed installed wheel")
         receipt_rehearsal = rehearse_receipts(python, work, env, provenance,

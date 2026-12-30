@@ -69,6 +69,17 @@ _ENUMS: dict[str, tuple[str, ...]] = {
     "sandbox_backend": ("", "podman", "docker", "bubblewrap"),
 }
 
+# Trust-boundary keys that a repository checkout (potentially an untrusted PR
+# HEAD) must never set or downgrade via .jittest.toml / pyproject.toml. They
+# may only come from explicit environment variables, CLI overrides, or (for
+# [tool.jittest.runtime].image) the base branch via sandbox.load_runtime_image.
+_UNTRUSTED_TOML_KEYS = frozenset({
+    "sandbox_mode",
+    "sandbox_backend",
+    "sandbox_image",
+    "runtime_image",
+})
+
 # field -> (kind, low, high). Bounds are inclusive.
 _LIMITS: dict[str, tuple[type, float, float]] = {
     "budget_usd": (float, 0.0, 1000.0),
@@ -110,8 +121,10 @@ class Config:
     sandbox_backend: str = ""
     sandbox_image: str = DEFAULT_SANDBOX_IMAGE
     # Option C trusted runtime image (docs/RUNTIME-IMAGES.md). Must be pinned
-    # by @sha256 digest (Rule 1); the base-branch pyproject value wins over
-    # anything the head branch declares (Rule 2, resolved in sandbox.load_runtime_image).
+    # by @sha256 digest (Rule 1). Never taken from HEAD .jittest.toml or
+    # pyproject.toml: pipeline.run resolves this strictly via
+    # sandbox.load_runtime_image(repo, base) (base-branch
+    # [tool.jittest.runtime].image first, then JITTEST_RUNTIME_IMAGE env).
     runtime_image: str = ""
     ignore: list[str] = field(default_factory=lambda: list(DEFAULT_IGNORES))
 
@@ -284,13 +297,22 @@ def _from_env() -> dict:
 def load_config(repo: Path | str = ".", overrides: dict | None = None) -> Config:
     repo = Path(repo)
     values: dict = {}
-    values.update(_from_toml(repo))
+    toml_values = _from_toml(repo)
+    repo_policy_notes: list[str] = []
+    for key in sorted(_UNTRUSTED_TOML_KEYS & toml_values.keys()):
+        toml_values.pop(key, None)
+        repo_policy_notes.append(
+            f"ignored repository config `{key}`: sandbox/runtime settings "
+            "must come from the base branch, environment, or CLI"
+        )
+    values.update(toml_values)
     values.update(_from_env())
     for key, value in (overrides or {}).items():
         if value is not None:
             values[key] = value
 
     values, notes = normalise_values(values)
+    notes = repo_policy_notes + notes
 
     extra_ignores = values.pop("ignore", None)
     cfg = Config(**values)

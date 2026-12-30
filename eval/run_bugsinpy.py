@@ -60,6 +60,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -99,6 +100,7 @@ class BugResult:
     output_tokens: int = 0
     tokens_estimated: bool = False
     model_requests: int = 0
+    model_request_attempts: int = 0
     seconds: float = 0.0
     error: str = ""
     # Defect 69. Whether the runner could actually import pytest and the
@@ -173,7 +175,7 @@ def discover(bugsinpy: Path, limit: int | None,
         repo_url = ""
         pj = project / "project.info"
         if pj.exists():
-            for line in pj.read_text(errors="replace").splitlines():
+            for line in pj.read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.startswith("github_url"):
                     repo_url = line.split("=", 1)[1].strip().strip('"')
         for bug_dir in sorted(info_root.iterdir()):
@@ -181,7 +183,7 @@ def discover(bugsinpy: Path, limit: int | None,
             if not info.exists():
                 continue
             fields: dict[str, str] = {}
-            for line in info.read_text(errors="replace").splitlines():
+            for line in info.read_text(encoding="utf-8", errors="replace").splitlines():
                 if "=" in line:
                     k, v = line.split("=", 1)
                     fields[k.strip()] = v.strip().strip('"')
@@ -327,7 +329,7 @@ def requirements_for(spec: BugSpec, bugsinpy: Path, repo: Path) -> Path | None:
     ]
     for path in candidates:
         try:
-            if path.is_file() and path.read_text(errors="replace").strip():
+            if path.is_file() and path.read_text(encoding="utf-8", errors="replace").strip():
                 return path
         except OSError:
             continue
@@ -513,6 +515,7 @@ def summarize(results: list[BugResult]) -> dict:
         "bugs_skipped": sum(r.status == "skipped" for r in results),
         "bugs_errored": sum(r.status == "error" for r in results),
         "model_requests_total": sum(r.model_requests for r in results),
+        "model_request_attempts_total": sum(r.model_request_attempts for r in results),
         "completion_rate": round(len(measured) / attempted, 3) if attempted else None,
         "catch_rate": round(len(caught) / eligible, 3) if eligible else None,
         "catch_rate_all_attempted": (
@@ -643,6 +646,7 @@ def evaluate_one(spec: BugSpec, repo: Path, model: str, budget: float,
         res.output_tokens = report.output_tokens
         res.tokens_estimated = report.tokens_estimated
         res.model_requests = getattr(report, "model_requests", 0)
+        res.model_request_attempts = getattr(report, "model_request_attempts", 0)
         # Loop 7 added Report.diff_status; without reading it, a git failure
         # collapses into "not_measured" and sits in the catch-rate denominator
         # as if the tool had been given its chance and failed.
@@ -668,7 +672,7 @@ def main() -> int:
         description="Evaluate jittest against BugsInPy (inverted setup)")
     ap.add_argument("--bugsinpy", type=Path, required=True,
                     help="Path to a local clone of soarsmu/BugsInPy")
-    ap.add_argument("--workdir", type=Path, default=Path("/tmp/jittest-eval"))
+    ap.add_argument("--workdir", type=Path, default=Path(tempfile.gettempdir()) / "jittest-eval")
     ap.add_argument("--limit", type=int, default=50,
                     help="Maximum number of bugs to evaluate")
     ap.add_argument("--model", default=None,
@@ -796,9 +800,10 @@ def main() -> int:
         summary["aborted"] = aborted
     # Defect 74. The condition a rate was measured under travels with it.
     summary["risk_threshold"] = args.risk_threshold
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(
         {"summary": summary, "results": [asdict(r) for r in results]}, indent=2
-    ))
+    ), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     for warning in summary.get("environment_warnings", []):
         print(f"::warning::{warning}", file=sys.stderr)

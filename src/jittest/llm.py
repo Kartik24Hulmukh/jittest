@@ -63,6 +63,7 @@ __all__ = [
 
 
 _BASES = {
+    "anthropic": "https://api.anthropic.com/v1",
     "openai": "https://api.openai.com/v1",
     "openrouter": "https://openrouter.ai/api/v1",
     "groq": "https://api.groq.com/openai/v1",
@@ -71,6 +72,9 @@ _BASES = {
     "ollama": "http://localhost:11434/v1",
     "melious": "https://api.melious.ai/v1",
 }
+_LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_RESERVED_PROVIDER_KEYS = frozenset({"ANTHROPIC_API_KEY", "OPENAI_API_KEY"})
 _RETRYABLE = {408, 409, 429, 500, 502, 503, 529}
 _RATE_LIMITED = {429, 503}
 
@@ -107,6 +111,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _env_int(name: str, default: int) -> int:
+    """Parse a positive integer env var; 0, negative, or invalid values fall back to default."""
     raw = os.getenv(name)
     if not raw:
         return default
@@ -115,6 +120,69 @@ def _env_int(name: str, default: int) -> int:
     except ValueError:
         return default
     return value if value > 0 else default
+
+
+def _positive_env_int_strict(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise LLMError(f"invalid integer for {name}: {raw!r}") from exc
+    if value <= 0:
+        raise LLMError(f"{name} must be a positive integer, got {value}")
+    return value
+
+
+def _normalize_provider_env_var(provider: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", provider).strip("_").upper()
+    return f"{slug}_API_KEY" if slug else ""
+
+
+def _validate_api_base(raw_base: str) -> str:
+    base = raw_base.strip().rstrip("/")
+    parts = urlsplit(base)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in ("https", "http") or not host or "\\" in host or "\\" in base:
+        raise LLMError(
+            f"invalid JITTEST_API_BASE {raw_base!r}: expected an https:// URL "
+            "(http:// is allowed only for localhost, 127.0.0.1, or ::1)"
+        )
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise LLMError(
+            f"invalid JITTEST_API_BASE {raw_base!r}: userinfo, query strings, "
+            "and fragments are not allowed"
+        )
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise LLMError(f"invalid port in JITTEST_API_BASE {raw_base!r}") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise LLMError(f"invalid port in JITTEST_API_BASE {raw_base!r}")
+    if scheme == "http" and host not in _LOCAL_HTTP_HOSTS:
+        raise LLMError(
+            f"insecure JITTEST_API_BASE {raw_base!r}: remote endpoints must use https://"
+        )
+    return base
+
+
+def _is_direct_provider(provider: str, base_url: str) -> bool:
+    default = _BASES.get(provider)
+    if not default:
+        return False
+    actual = urlsplit(base_url)
+    expected = urlsplit(default)
+    a_scheme, e_scheme = actual.scheme.lower(), expected.scheme.lower()
+    a_port = actual.port if actual.port is not None else (443 if a_scheme == "https" else 80)
+    e_port = expected.port if expected.port is not None else (443 if e_scheme == "https" else 80)
+    return (
+        a_scheme == e_scheme
+        and (actual.hostname or "").lower() == (expected.hostname or "").lower()
+        and a_port == e_port
+        and actual.path.rstrip("/") == expected.path.rstrip("/")
+    )
 
 
 def retry_after_seconds(exc: urllib.error.HTTPError) -> float | None:
@@ -198,14 +266,32 @@ class HTTPLLM(BaseLLM):
         self.model_name = name
         # With an explicit API base (e.g. NVIDIA NIM) the full namespaced model
         # id must reach the provider; built-in providers keep the bare name.
-        self.api_key = api_key or self._find_key(provider)
-        explicit_base = os.getenv("JITTEST_API_BASE")
+        raw_explicit_base = os.getenv("JITTEST_API_BASE")
+        explicit_base = (
+            _validate_api_base(raw_explicit_base)
+            if raw_explicit_base and raw_explicit_base.strip()
+            else None
+        )
         self.base_url = explicit_base or _BASES.get(
             provider, "https://api.anthropic.com/v1")
-        direct_provider = (explicit_base and provider in _BASES and
-                           urlsplit(explicit_base).netloc.lower() ==
-                           urlsplit(_BASES[provider]).netloc.lower())
+        direct_provider = bool(
+            explicit_base and _is_direct_provider(provider, explicit_base)
+        )
+        self.api_key = api_key or self._find_key(provider, explicit_base=explicit_base)
         self.api_model = model if explicit_base and not direct_provider else self.model_name
+        explicit_parts = urlsplit(explicit_base) if explicit_base else None
+        is_loopback_http = bool(
+            explicit_parts
+            and explicit_parts.scheme.lower() == "http"
+            and (explicit_parts.hostname or "").lower() in _LOCAL_HTTP_HOSTS
+        )
+        # Remote non-Anthropic JITTEST_API_BASE gateways use OpenAI-compatible wire.
+        # Loopback HTTP retains Anthropic wire so local Messages test servers work.
+        self._use_anthropic_wire = provider == "anthropic" and (
+            not explicit_base
+            or direct_provider
+            or is_loopback_http
+        )
         self.cache = _Cache(cache_path)
         self._cache_credential_scope = (
             hashlib.scrypt(
@@ -220,6 +306,7 @@ class HTTPLLM(BaseLLM):
             else ""
         )
         self.request_ceiling = request_ceiling
+        # JITTEST_MAX_RETRIES specifies max total HTTP attempts (>= 1; 0 falls back to default).
         self.max_attempts = _env_int("JITTEST_MAX_RETRIES", _DEFAULT_MAX_ATTEMPTS)
         self.max_sleep = _env_float("JITTEST_RETRY_MAX_SLEEP", _DEFAULT_MAX_SLEEP)
         if min_request_interval is None:
@@ -239,16 +326,64 @@ class HTTPLLM(BaseLLM):
             print(f"  warning: pricing is unknown for model '{model}'. "
                   f"A request-count ceiling will be enforced instead of a "
                   f"dollar cap.", file=sys.stderr)
-        if not self.api_key and provider != "ollama":
+        is_local_ollama = self._is_local_ollama(provider, explicit_base=explicit_base)
+        if not self.api_key and not is_local_ollama:
+            provider_var = _normalize_provider_env_var(provider)
+            if explicit_base and not direct_provider and (
+                provider in _BASES or provider_var in _RESERVED_PROVIDER_KEYS
+            ):
+                raise LLMError(
+                    f"no API key found for custom JITTEST_API_BASE with provider "
+                    f"'{provider}'. Set JITTEST_API_KEY (provider-default keys "
+                    f"including {provider_var}, ANTHROPIC_API_KEY, and "
+                    f"OPENAI_API_KEY are not forwarded to non-default hosts), or "
+                    f"run with --dry-run."
+                )
+            hint = f" or {provider_var}" if provider_var else ""
             raise LLMError(
-                "no API key found. Set JITTEST_API_KEY, or run with --dry-run.")
+                f"no API key found for provider '{provider}'. Set JITTEST_API_KEY"
+                f"{hint} (ANTHROPIC_API_KEY and OPENAI_API_KEY are not reused for "
+                f"other providers or custom hosts), or run with --dry-run."
+            )
 
     @staticmethod
-    def _find_key(provider: str) -> str | None:
-        for name in ("JITTEST_API_KEY", f"{provider.upper()}_API_KEY",
-                     "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
-            if os.getenv(name):
-                return os.environ[name]
+    def _is_local_ollama(provider: str, explicit_base: str | None = None) -> bool:
+        normalized_base = (
+            _validate_api_base(explicit_base)
+            if explicit_base and explicit_base.strip()
+            else None
+        )
+        return provider == "ollama" and (
+            not normalized_base
+            or (urlsplit(normalized_base).hostname or "").lower() in _LOCAL_HTTP_HOSTS
+        )
+
+    @staticmethod
+    def _key_candidates(provider: str, explicit_base: str | None = None) -> list[str]:
+        normalized_base = (
+            _validate_api_base(explicit_base)
+            if explicit_base and explicit_base.strip()
+            else None
+        )
+        direct_provider = bool(
+            normalized_base and _is_direct_provider(provider, normalized_base)
+        )
+        candidates = ["JITTEST_API_KEY"]
+        provider_var = _normalize_provider_env_var(provider)
+        if provider_var and (
+            not normalized_base
+            or direct_provider
+            or (provider not in _BASES and provider_var not in _RESERVED_PROVIDER_KEYS)
+        ):
+            candidates.append(provider_var)
+        return candidates
+
+    @staticmethod
+    def _find_key(provider: str, explicit_base: str | None = None) -> str | None:
+        for name in HTTPLLM._key_candidates(provider, explicit_base=explicit_base):
+            value = os.getenv(name)
+            if value and value.strip():
+                return value.strip()
         return None
 
     def _price(self) -> tuple[float, float] | None:
@@ -257,7 +392,7 @@ class HTTPLLM(BaseLLM):
     def _cache_request(self, system: str, user: str, n: int, temp: float) -> dict:
         """Return the versioned semantic request without retaining secrets."""
         request_count = max(1, n)
-        if self.provider == "anthropic":
+        if self._use_anthropic_wire:
             adapter = "anthropic_messages"
             endpoint = f"{self.base_url}/messages"
             api_version = _ANTHROPIC_VERSION
@@ -488,7 +623,15 @@ class HTTPLLM(BaseLLM):
                         if response_headers is not None:
                             event["provider_request_id"] = self._safe_identifier(
                                 response_headers.get("x-request-id") or response_headers.get("request-id"))
-                    raw = resp.read()
+                    try:
+                        raw = resp.read(_MAX_RESPONSE_BYTES + 1)
+                    except TypeError:
+                        raw = resp.read()
+                    if len(raw) > _MAX_RESPONSE_BYTES:
+                        if event is not None:
+                            event["received_body"] = True
+                            event["body_parse_status"] = "failed"
+                        raise LLMError(f"provider response exceeded {_MAX_RESPONSE_BYTES} bytes")
                     if event is not None:
                         event["received_body"] = True
                     try:
@@ -598,8 +741,11 @@ class HTTPLLM(BaseLLM):
             # max_targets * candidates_per_target + assessor calls (worst case)
             ceiling = self.request_ceiling
             if ceiling is None:
-                ceiling = (int(os.getenv("JITTEST_MAX_TARGETS", "5")) *
-                           int(os.getenv("JITTEST_CANDIDATES", "4")) + 5)
+                ceiling = (
+                    _positive_env_int_strict("JITTEST_MAX_TARGETS", 5)
+                    * _positive_env_int_strict("JITTEST_CANDIDATES", 4)
+                    + 5
+                )
             self._guard_request_ceiling(ceiling)
         else:
             self._guard_budget()
@@ -621,7 +767,7 @@ class HTTPLLM(BaseLLM):
             outputs: list[str] = []
             provenance: list[dict] = []
             for _ in range(request_count):
-                if self.provider == "anthropic":
+                if self._use_anthropic_wire:
                     body = self._post(
                         f"{self.base_url}/messages",
                         {"model": self.model_name, "max_tokens": _MAX_TOKENS,
@@ -692,7 +838,8 @@ class HTTPLLM(BaseLLM):
                     if (isinstance(total_tokens, int)
                             and not isinstance(total_tokens, bool)
                             and isinstance(prompt_tokens, int)
-                            and not isinstance(prompt_tokens, bool)):
+                            and not isinstance(prompt_tokens, bool)
+                            and total_tokens >= prompt_tokens):
                         out_tokens = total_tokens - prompt_tokens
                     else:
                         out_tokens = completion_tokens

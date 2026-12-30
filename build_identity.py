@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT_FILES = ('pyproject.toml', 'hatch_build.py', 'build_identity.py', 'action.yml',
               'README.md', 'LICENSE', 'CHANGELOG.md')
-BUILD_DIRS = ('src', 'scripts')
+BUILD_DIRS = ('src', 'scripts', 'schemas')
 EMPTY_SHA256 = hashlib.sha256(b'').hexdigest()
 
 
@@ -142,8 +142,11 @@ def validate_artifact(artifact: Path, target: str, provenance: dict) -> None:
     recorded = provenance['build_inputs']
     actual = {}
     if target == 'wheel':
-        expected = {name.removeprefix('src/'): digest for name, digest in recorded.items()
-                    if name.startswith('src/jittest/')}
+        expected = {
+            ('jittest/' + name if name.startswith('schemas/') else name.removeprefix('src/')): digest
+            for name, digest in recorded.items()
+            if name.startswith('src/jittest/') or name.startswith('schemas/')
+        }
         with zipfile.ZipFile(artifact) as archive:
             for name in archive.namelist():
                 if not name.startswith('jittest/') or name.endswith('/') or name == 'jittest/_build_provenance.json':

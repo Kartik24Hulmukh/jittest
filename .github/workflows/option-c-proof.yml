@@ -42,7 +42,7 @@ jobs:
       - name: Build and pin the pilot runtime through a loopback registry
         run: |
           docker build -t localhost:5000/jittest-pilot-requests:local docker/pilot-requests
-          docker run -d --name option-c-registry -p 127.0.0.1:5000:5000 registry:2
+          docker run -d --name option-c-registry -p 127.0.0.1:5000:5000 docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
           docker push localhost:5000/jittest-pilot-requests:local
           PIN=$(docker image inspect -f '{{index .RepoDigests 0}}' localhost:5000/jittest-pilot-requests:local)
           test -n "$PIN"
@@ -59,7 +59,9 @@ jobs:
           PYTHONPATH: src
         run: |
           python -m pip install pytest pytest-timeout
-          docker pull python:3.13-slim
+          # Pull by immutable digest, then retag locally for test_timeout_child_spawner_cleaned_up.
+          docker pull docker.io/library/python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+          docker tag docker.io/library/python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f python:3.13-slim
           python -m pytest tests/test_sandbox_adversarial.py::test_timeout_child_spawner_cleaned_up --timeout=90 --junitxml=descendant-cleanup.xml
           python - <<'PY'
           import xml.etree.ElementTree as ET
@@ -69,7 +71,9 @@ jobs:
               raise SystemExit("Real-daemon cleanup proof must run and pass, never skip")
           PY
       - name: Public verify per-phase enforcement on the real daemon
-        run: python scripts/prove_phase_boundaries.py --out phase-boundaries-proof.json
+        run: |
+          docker pull docker.io/library/python@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b
+          python scripts/prove_phase_boundaries.py --out phase-boundaries-proof.json
       - name: Show the record
         if: always()
         run: cat option-c-proof.json || true

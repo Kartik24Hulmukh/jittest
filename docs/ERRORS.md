@@ -16,8 +16,9 @@ table below is the single source of truth and is asserted by
 | 6 | `provenance_mismatch` | base/head/test/repo differ from what was expected | compare `--expected-base/--expected-head` with the PR SHAs |
 | 7 | `not_confined` | execution was not inside a sandbox boundary | rerun with `JITTEST_SANDBOX=required` on a runner with docker/podman/bubblewrap |
 
-Precedence is top-down: a tampered receipt is reported as `2` even if it is
-also unconfined.
+Precedence is `2 → 4 → 5 → 6 → 3 → 7` (tampered signature first, then schema,
+semantics, provenance, signer trust, and finally confinement): a tampered
+receipt is reported as `2` even if it is also unconfined.
 
 ## `jittest explain`
 
@@ -44,3 +45,11 @@ Doctor prints `sandbox: NONE ... WILL REFUSE` whenever no docker, podman or
 bubblewrap is usable. On Windows and macOS this is the normal state outside
 Docker Desktop; it is stated so that a green doctor is never mistaken for a
 confined runner.
+
+## `jittest export-interop`
+
+| Exit | Meaning | Hint |
+|---|---|---|
+| 0 | verified receipt exported as BoundaryAttest Interop v0.2 JSON | share alongside the SPKI PEM public key (`--export-public-key`) |
+| 2 | input invalid, receipt failed verification, missing key without `--create-key`, or policy refusal | inspect stderr and rerun with valid receipt/flags |
+| 8 | optional `rfc8785` dependency missing | install `pip install 'jittest[interop]'` |

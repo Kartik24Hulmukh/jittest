@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -222,12 +223,36 @@ def persist_candidate_source(text: str, candidate_dir: Path | str | None = None,
         return sha256, ""
 
 
+def redact_candidate_path(path: str, base_dir: Path | str | None = None) -> str:
+    """Return a relative ``<run_id>/<sha256[:16]>.py`` identifier without host prefixes.
+
+    Keeps empty strings empty and never leaks runner/home directory paths into
+    exported evaluation telemetry.
+    """
+    if not path:
+        return ""
+    norm = posixpath.normpath(path.replace("\\", "/"))
+    if base_dir is not None and str(base_dir).strip():
+        base_norm = posixpath.normpath(str(base_dir).replace("\\", "/")).rstrip("/")
+        prefix = base_norm + "/"
+        if norm.startswith(prefix):
+            return norm[len(prefix):]
+        # Handle Windows case-insensitive drive roots without invoking filesystem I/O.
+        if norm.lower().startswith(prefix.lower()):
+            return norm[len(prefix):]
+    parts = [p for p in norm.split("/") if p and not p.endswith(":")]
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}"
+    return parts[-1] if parts else ""
+
+
 def _telemetry(report, target, rs, attempt, disposition,
                verdict=None, assessment=None,
                check_reason="", parse_error="",
                candidate_source_sha256="", candidate_source_path="",
                refusal_code="", sandbox_backend="",
-               sandbox_image_digest="", wall_clock_s=0.0) -> None:
+               sandbox_image_digest="", wall_clock_s=0.0,
+               candidate_base_dir: Path | str | None = None) -> None:
     """Emit one structured telemetry line and append to report.telemetry."""
     head_out = ""
     base_out = ""
@@ -265,7 +290,9 @@ def _telemetry(report, target, rs, attempt, disposition,
         check_reason=str(check_reason or "")[:300],
         parse_error=str(parse_error or "")[:300],
         candidate_source_sha256=candidate_source_sha256,
-        candidate_source_path=candidate_source_path,
+        candidate_source_path=redact_candidate_path(
+            candidate_source_path, base_dir=candidate_base_dir
+        ),
         refusal_code=refusal_code,
         sandbox_backend=sandbox_backend,
         sandbox_image_digest=sandbox_image_digest,

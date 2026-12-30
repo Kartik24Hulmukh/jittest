@@ -499,6 +499,35 @@ def _env_for(workdir: Path) -> dict:
     return env
 
 
+_MAX_JUNIT_XML_BYTES = 10 * 1024 * 1024
+_FORBIDDEN_XML_DECL = re.compile(r"<!(?:DOCTYPE|ENTITY)", re.IGNORECASE)
+
+
+def _parse_junit_xml(text_or_bytes: str | bytes) -> ET.Element:
+    """Parse JUnit XML with a 10 MiB size cap and no DOCTYPE/ENTITY declarations."""
+    if isinstance(text_or_bytes, bytes):
+        if len(text_or_bytes) > _MAX_JUNIT_XML_BYTES:
+            raise ValueError("JUnit XML exceeds 10 MiB limit")
+        text = text_or_bytes.decode("utf-8", errors="replace")
+    else:
+        text = text_or_bytes
+        if len(text) > _MAX_JUNIT_XML_BYTES:
+            raise ValueError("JUnit XML exceeds 10 MiB limit")
+        if len(text.encode("utf-8", errors="replace")) > _MAX_JUNIT_XML_BYTES:
+            raise ValueError("JUnit XML exceeds 10 MiB limit")
+    if "\x00" in text:
+        raise ValueError("JUnit XML contains disallowed NUL byte")
+    if _FORBIDDEN_XML_DECL.search(text):
+        raise ValueError("JUnit XML must not contain DOCTYPE or ENTITY declarations")
+    return ET.fromstring(text)
+
+
+def _read_junit_root(report: Path) -> ET.Element:
+    with report.open("rb") as fh:
+        raw = fh.read(_MAX_JUNIT_XML_BYTES + 1)
+    return _parse_junit_xml(raw)
+
+
 def _passed_from_junit(report: Path) -> int | None:
     """Count testcases that executed and did not skip, fail or error.
 
@@ -507,12 +536,8 @@ def _passed_from_junit(report: Path) -> int | None:
     file is to refuse to infer success from an exit code.
     """
     try:
-        text = report.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError:
+        root = _read_junit_root(report)
+    except (OSError, ET.ParseError, ValueError):
         return None
     passed = 0
     for case in root.iter("testcase"):
@@ -530,8 +555,8 @@ def _failure_kind_from_junit(report: Path) -> FailureKind:
     exception message, and collection/import/fixture problems under <error>.
     """
     try:
-        root = ET.fromstring(report.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ET.ParseError):
+        root = _read_junit_root(report)
+    except (OSError, ET.ParseError, ValueError):
         return FailureKind.UNKNOWN
     for case in root.iter("testcase"):
         for child in case:
@@ -676,12 +701,28 @@ def _kill_tree(
             if chk.stdout.strip():
                 subprocess.run([backend, "rm", "-f", container_name], capture_output=True, timeout=10)
 
+    if sys.platform == "win32":
+        killed_tree = False
+        if proc.poll() is None:
+            try:
+                res = subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    check=False,
+                )
+                killed_tree = res.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                killed_tree = False
+        if not killed_tree:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        return
+
     try:
-        if hasattr(os, "killpg") and hasattr(os, "getpgid"):
-            # SIGKILL does not exist on Windows; the group path is POSIX-only,
-            # but stay defensive so a stub platform degrades instead of raising.
-            os.killpg(os.getpgid(proc.pid), getattr(signal, "SIGKILL", signal.SIGTERM))
-            return
+        os.killpg(os.getpgid(proc.pid), getattr(signal, "SIGKILL", signal.SIGTERM))
+        return
     except OSError:
         # Covers ProcessLookupError: the group is already gone, which is the
         # outcome we wanted anyway.

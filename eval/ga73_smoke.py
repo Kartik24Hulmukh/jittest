@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
@@ -42,7 +43,7 @@ def acceptance(rows: list[dict]) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bugsinpy", type=Path, required=True)
-    ap.add_argument("--workdir", type=Path, default=Path("/tmp/jittest-ga73-smoke"))
+    ap.add_argument("--workdir", type=Path, default=Path(tempfile.gettempdir()) / "jittest-ga73-smoke")
     ap.add_argument("--out", type=Path, default=Path("ga73-smoke.json"))
     args = ap.parse_args()
     evidence = {"scope": "B1 instrument smoke, not GA metrics", "dataset_sha": DATASET_SHA,

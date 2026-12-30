@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
@@ -18,13 +19,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from eval.false_positives import changed_python_files, select_pairs, summarize_rows  # noqa: E402
 from eval.ga73_collection import collection_screen  # noqa: E402
 from eval.run_bugsinpy import BugSpec, discover, ensure_repo, evaluate_one, summarize  # noqa: E402
+from jittest._pipeline_helpers import redact_candidate_path  # noqa: E402
 from jittest.config import load_config  # noqa: E402
 from jittest.llm import build_llm  # noqa: E402
 from jittest.pipeline import run  # noqa: E402
+from jittest.redact import redact_paths  # noqa: E402
 
 MODEL = "melious/glm-5.3-flash"
 DATASET_SHA = "11c5f1eea954a42132cfd06bf257766a7963e0fd"
 PROJECTS = ["PySnooper", "tqdm", "youtube-dl"]
+
+
+def _redact_telemetry(entries: list[dict], candidate_dir: str | None) -> list[dict]:
+    out = []
+    for item in entries:
+        d = dict(item)
+        if d.get("candidate_source_path"):
+            d["candidate_source_path"] = redact_candidate_path(str(d["candidate_source_path"]), candidate_dir)
+        out.append(d)
+    return out
 
 
 def main() -> int:
@@ -38,7 +51,13 @@ def main() -> int:
                     help="settled-merge pilot repository; default keeps the predeclared "
                          "youtube-dl frame. Use a frame with a reachable eligible-sample "
                          "floor and record the choice in the evidence.")
+    ap.add_argument("--max-py-files", type=int, default=None)
+    ap.add_argument("--max-changed-lines", type=int, default=None)
+    ap.add_argument("--exclude-glob", action="append", default=[])
     args = ap.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    candidate_dir = os.getenv("JITTEST_CANDIDATE_DIR")
+    orig_runtime_image = os.environ.get("JITTEST_RUNTIME_IMAGE")
     evidence = {"scope": "predeclared real-corpus pilot; clean-merge screening proxy, not definitive FPR",
                 "ga_ready": False, "model": MODEL, "independent_adjudication": "pending",
                 "dataset_sha": DATASET_SHA, "projects": PROJECTS, "bug_limit": 25, "fp_limit": 40,
@@ -50,7 +69,7 @@ def main() -> int:
                 "fx_usd_per_eur": os.getenv("JITTEST_EUR_USD"), "bug_results": [], "fp_results": []}
     qualified = False
     try:
-        smoke = json.loads(args.smoke.read_text())
+        smoke = json.loads(args.smoke.read_text(encoding="utf-8"))
         if not smoke.get("acceptance", {}).get("passed"):
             raise ValueError("B1 must pass before scaling")
         actual = subprocess.check_output(["git", "-C", str(args.bugsinpy), "rev-parse", "HEAD"], text=True).strip()
@@ -69,7 +88,7 @@ def main() -> int:
         evidence["host_provisioning"] = False
         specs = discover(args.bugsinpy, 25, PROJECTS)
         evidence["manifest"] = [asdict(s) for s in specs]
-        work = Path("/tmp/jittest-ga73-measurements")
+        work = Path(tempfile.gettempdir()) / "jittest-ga73-measurements"
         work.mkdir(parents=True, exist_ok=True)
         bug_rows, spent = [], 0.0
         fp_repo = None
@@ -88,10 +107,15 @@ def main() -> int:
             result.deps_status = "predeclared-runtime; inspect collection outcomes"
             spent += result.cost_usd
             bug_rows.append(result)
-            evidence["bug_results"] = [asdict(r) for r in bug_rows]
+            redacted_bug_rows = []
+            for r in bug_rows:
+                row_d = asdict(r)
+                row_d["telemetry"] = _redact_telemetry(row_d["telemetry"], candidate_dir)
+                redacted_bug_rows.append(row_d)
+            evidence["bug_results"] = redacted_bug_rows
             evidence["bug_summary"] = summarize(bug_rows)
             evidence["bug_accounted_usd"] = spent
-            args.out.write_text(json.dumps(evidence, indent=2) + "\n")
+            args.out.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
             if result.diff_status in ("model_unavailable", "quota_exhausted"):
                 evidence["bug_abort"] = result.diff_status
                 break
@@ -102,12 +126,15 @@ def main() -> int:
             evidence["bug_collection_screen"] = screen
             paired = any(t.get("head_outcome") in ("pass", "fail") and
                          t.get("base_outcome") in ("pass", "fail") for t in telemetry)
-            qualified = (len(bug_rows) == 25 and evidence["bug_summary"]["completion_rate"] >= 0.8
+            bug_sum = evidence.get("bug_summary") or {}
+            if not bug_sum and "bug_abort" not in evidence:
+                evidence["bug_abort"] = "no_bugs_executed"
+            qualified = (len(bug_rows) == 25 and (bug_sum.get("completion_rate") or 0.0) >= 0.8
                          and healthy and paired)
             evidence.update(scope="Default-operating-point real-bug cohort; not a standalone precision/GA claim",
                             collection_qualified=qualified, healthy_collection=healthy,
                             bug_execution_pair_present=paired)
-            args.out.write_text(json.dumps(evidence, indent=2) + "\n")
+            args.out.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
             print("Default bug cohort captured; pair with matching-threshold PR evidence.")
             return 0 if qualified else 1
         if args.fp_repo_url:
@@ -130,7 +157,15 @@ def main() -> int:
         # actually governs, and passes the same value as an explicit override.
         if fp_runtime_image != evidence["runtime_image"]:
             os.environ["JITTEST_RUNTIME_IMAGE"] = fp_runtime_image
-        pairs, screened = select_pairs(fp_repo, 40, since="5 years ago", until="90 days ago")
+        pairs, screened = select_pairs(
+            fp_repo,
+            40,
+            since="5 years ago",
+            until="90 days ago",
+            max_py_files=args.max_py_files,
+            max_changed_lines=args.max_changed_lines,
+            exclude_path_globs=tuple(args.exclude_glob),
+        )
         evidence["fp_manifest"] = [{"base": b, "head": h} for b, h in pairs]
         rows, spent = [], 0.0
         for base, head in pairs:
@@ -158,17 +193,22 @@ def main() -> int:
                 "claim_cases": [{"file": f.target.file_path, "symbol": f.target.symbol,
                     "test_code": f.test_code, "source_before": f.target.source_before,
                     "source_after": f.target.source_after, "assessment": f.assessment.as_dict(),
-                    "failure_excerpt": getattr(f, "failure_excerpt", "")} for f in reported],
-                "telemetry": [t.as_dict() for t in report.telemetry], "sandbox": report.sandbox})
+                    "failure_excerpt": redact_paths(getattr(f, "failure_excerpt", "") or "")} for f in reported],
+                "telemetry": _redact_telemetry([t.as_dict() for t in report.telemetry], candidate_dir), "sandbox": report.sandbox})
             evidence["fp_results"] = rows
             evidence["fp_accounted_usd"] = spent
             evidence["fp_summary"] = summarize_rows(rows, len(pairs), screened_out=screened,
                                                      window=("5 years ago", "90 days ago"))
-            args.out.write_text(json.dumps(evidence, indent=2) + "\n")
+            args.out.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
             if report.diff_status in ("model_unavailable", "quota_exhausted"):
                 evidence["fp_abort"] = report.diff_status
                 break
-        bs, fs = evidence["bug_summary"], evidence["fp_summary"]
+        bs = evidence.get("bug_summary") or {}
+        fs = evidence.get("fp_summary") or {}
+        if not bs and "bug_abort" not in evidence:
+            evidence["bug_abort"] = "no_bugs_executed"
+        if not fs and "fp_abort" not in evidence:
+            evidence["fp_abort"] = "no_fp_pairs_executed"
         bug_tel = [t for r in evidence["bug_results"] for t in r["telemetry"]]
         fp_tel = [t for r in rows for t in r["telemetry"]]
         bug_screen, fp_screen = collection_screen(bug_tel), collection_screen(fp_tel)
@@ -178,13 +218,18 @@ def main() -> int:
                      t.get("base_outcome") in ("pass", "fail") for t in bug_tel)
         evidence["healthy_collection"] = healthy
         evidence["bug_execution_pair_present"] = paired
-        qualified = (len(bug_rows) == 25 and bs["completion_rate"] >= 0.8
-                     and fs["gate_ready"] and fs["sample_floor_met"] and healthy and paired)
+        qualified = (len(bug_rows) == 25 and (bs.get("completion_rate") or 0.0) >= 0.8
+                     and bool(fs.get("gate_ready")) and bool(fs.get("sample_floor_met")) and healthy and paired)
         evidence["collection_qualified"] = qualified
     except Exception as exc:
         evidence["error_type"] = type(exc).__name__
         evidence["collection_qualified"] = False
-    args.out.write_text(json.dumps(evidence, indent=2) + "\n")
+    finally:
+        if orig_runtime_image is None:
+            os.environ.pop("JITTEST_RUNTIME_IMAGE", None)
+        else:
+            os.environ["JITTEST_RUNTIME_IMAGE"] = orig_runtime_image
+    args.out.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     print("Pilot artifacts captured; publication still requires independent ground truth." if qualified
           else "Pilot qualification failed; raw outcomes retained, no GA metrics publication.")
     return 0 if qualified else 1

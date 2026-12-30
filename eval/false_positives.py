@@ -93,6 +93,7 @@ recorded. See ``NO_CANDIDATES``.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import math
 import re
@@ -245,7 +246,7 @@ def classify_unmeasured(row: dict) -> str | None:
     if (_as_int(row.get("model_requests")) or 0) > 0:
         return None
     diff_status = row.get("diff_status")
-    if diff_status in ("no_python_in_diff", "inverted_range", "all_targets_ignored", "below_risk_threshold", "sandbox_unavailable", "git_failed", "empty", "rate_limited"):
+    if diff_status in ("no_python_in_diff", "inverted_range", "all_targets_ignored", "below_risk_threshold", "sandbox_unavailable", "git_failed", "empty", "rate_limited", "timed_out"):
         return diff_status
     targets = _as_int(row.get("targets_considered"))
     candidates = _as_int(row.get("candidates_generated"))
@@ -533,22 +534,64 @@ def describe(summary: dict) -> str:
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.run(
+    from jittest.env import git_env
+
+    proc = subprocess.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         errors="replace",
-    ).stdout
+        env=git_env(),
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed (rc={proc.returncode}): {proc.stderr.strip()[:300]}")
+    return proc.stdout
 
 
 def changed_python_files(repo: Path, base: str, head: str) -> list[str]:
     """Return the Python files changed between two commits.
 
-    An empty list means the PR could not have produced a finding no matter how
-    good the tool is, which makes it ineligible rather than unmeasured.
+    Uses ``diff_numstat`` so renamed Python files (e.g. ``old.py`` -> ``new.txt``)
+    remain visible. An empty list means the PR could not have produced a finding
+    no matter how good the tool is, which makes it ineligible rather than unmeasured.
     """
-    out = git(repo, "diff", "--name-only", base, head)
-    return [line for line in out.splitlines() if is_python_path(line)]
+    return [
+        paths[-1]
+        for paths, _, _ in diff_numstat(repo, base, head)
+        if any(is_python_path(p) for p in paths)
+    ]
+
+
+def diff_numstat(repo: Path, base: str, head: str) -> list[tuple[tuple[str, ...], int | None, int | None]]:
+    """Return ``(paths, added, deleted)`` rows from ``git diff --numstat -z``.
+
+    Handles renames without losing the old or new path (e.g. ``old.py`` ->
+    ``new.txt``) and marks binary counts as ``None``.
+    """
+    out = git(repo, "-c", "core.quotepath=false", "diff", "--numstat", "-z", base, head)
+    tokens = out.split("\0")
+    rows: list[tuple[tuple[str, ...], int | None, int | None]] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if not tok:
+            continue
+        parts = tok.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        add_s, del_s, path = parts
+        added = None if add_s == "-" else int(add_s)
+        deleted = None if del_s == "-" else int(del_s)
+        if path == "" and i + 1 < len(tokens):
+            old_path, new_path = tokens[i], tokens[i + 1]
+            i += 2
+            paths: tuple[str, ...] = (old_path, new_path)
+        else:
+            paths = (path,)
+        rows.append((paths, added, deleted))
+    return rows
 
 
 def select_pairs(
@@ -557,6 +600,9 @@ def select_pairs(
     require_python: bool = True,
     since: str = DEFAULT_SINCE,
     until: str = DEFAULT_UNTIL,
+    max_py_files: int | None = None,
+    max_changed_lines: int | None = None,
+    exclude_path_globs: tuple[str, ...] = (),
 ) -> tuple[list[tuple[str, str]], int]:
     """Return eligible mainline (base, head) pairs and the screened count.
 
@@ -581,6 +627,11 @@ def select_pairs(
     ).strip().splitlines()
     pairs: list[tuple[str, str]] = []
     screened_out = 0
+    use_numstat = (
+        max_py_files is not None
+        or max_changed_lines is not None
+        or bool(exclude_path_globs)
+    )
     for line in log:
         parts = line.split("\x00")
         if len(parts) != 3:
@@ -594,7 +645,33 @@ def select_pairs(
         # Measure what the PR actually applied, not a stale source branch's
         # apparent reversal of unrelated changes already present in main.
         base, head = parent_shas[0], _sha
-        if require_python and not changed_python_files(repo, base, head):
+        if use_numstat:
+            stats = diff_numstat(repo, base, head)
+            py_files = [
+                paths[-1] for paths, _, _ in stats if any(is_python_path(p) for p in paths)
+            ]
+            if require_python and not py_files:
+                screened_out += 1
+                continue
+            if exclude_path_globs and any(
+                fnmatch.fnmatchcase(p, pat)
+                for paths, _, _ in stats
+                for p in paths
+                for pat in exclude_path_globs
+            ):
+                screened_out += 1
+                continue
+            if max_py_files is not None and len(py_files) > max_py_files:
+                screened_out += 1
+                continue
+            if max_changed_lines is not None:
+                total_lines = sum(
+                    (a or 0) + (d or 0) for _, a, d in stats if a is not None and d is not None
+                )
+                if total_lines > max_changed_lines:
+                    screened_out += 1
+                    continue
+        elif require_python and not changed_python_files(repo, base, head):
             screened_out += 1
             continue
         pairs.append((base, head))
@@ -654,6 +731,9 @@ def main() -> int:
             "recorded in the artifact and in the published sentence."
         ),
     )
+    parser.add_argument("--max-py-files", type=int, default=None)
+    parser.add_argument("--max-changed-lines", type=int, default=None)
+    parser.add_argument("--exclude-glob", action="append", default=[])
     args = parser.parse_args()
 
     from jittest.config import load_config
@@ -666,6 +746,9 @@ def main() -> int:
         require_python=not args.no_python_filter,
         since=args.since,
         until=args.until,
+        max_py_files=args.max_py_files,
+        max_changed_lines=args.max_changed_lines,
+        exclude_path_globs=tuple(args.exclude_glob),
     )
     rows: list[dict] = []
     for base, head in pairs:

@@ -83,7 +83,7 @@ def _add_run_args(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="jittest",
-        description="Generate tests that FAIL on your pull request and PASS on main.",
+        description="Differential test-execution gate with Ed25519-signed receipts (zero-LLM verify + optional hybrid generator).",
     )
     parser.add_argument("--version", action="version", version=f"jittest {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -210,12 +210,78 @@ def build_parser() -> argparse.ArgumentParser:
     )
     xp.add_argument("artifact", help="path to evidence JSON artifact")
     xp.add_argument("--expected-signer", default=None)
+    xp.add_argument("--expected-base", default=None, help="expected PR base commit SHA")
+    xp.add_argument("--expected-head", default=None, help="expected PR head commit SHA")
+    xp.add_argument(
+        "--expected-test-sha256", default=None, help="expected test file source SHA-256"
+    )
+    xp.add_argument(
+        "--expected-repo", default=None, help="expected repository path, canonical identity, or URL"
+    )
     xp.add_argument("--strict-signer", action="store_true")
     xp.add_argument("--require-confined", action="store_true")
     xp.add_argument("--json", dest="as_json", action="store_true")
 
     dr = sub.add_parser("doctor", help="check that this environment can run jittest")
     dr.add_argument("--repo", default=".")
+
+    ei = sub.add_parser(
+        "export-interop",
+        help="verify a receipt and export a signed BoundaryAttest Interop v0.2 envelope",
+    )
+    ei.add_argument("artifact", help="path to jittest evidence JSON receipt")
+    ei.add_argument(
+        "--format",
+        dest="fmt",
+        choices=["boundaryattest-v0.2"],
+        default="boundaryattest-v0.2",
+        help="target interoperability profile",
+    )
+    ei.add_argument("--output", "-o", default=None, help="write envelope JSON to path")
+    ei.add_argument("--signing-key", default=None, help="Ed25519 private key path")
+    ei.add_argument(
+        "--create-key",
+        action="store_true",
+        help="allow creating a new Ed25519 key if --signing-key does not exist",
+    )
+    ei.add_argument("--expected-signer", default=None)
+    ei.add_argument("--expected-base", default=None)
+    ei.add_argument("--expected-head", default=None)
+    ei.add_argument("--expected-test-sha256", default=None)
+    ei.add_argument("--expected-repo", default=None)
+    ei.add_argument("--strict-signer", action="store_true")
+    ei.add_argument("--require-confined", action="store_true")
+    ei.add_argument(
+        "--server-attested",
+        action="store_true",
+        help="emit receipt_role='server_attested' (requires trusted --expected-signer)",
+    )
+    ei.add_argument(
+        "--allow-legacy-supported",
+        action="store_true",
+        help="allow exporting schema 2.0 catch verdicts as 'supported'",
+    )
+    ei.add_argument(
+        "--replay-failed",
+        action="store_true",
+        help="mark a claimed catch verdict as 'contradicted' after failed replay",
+    )
+    ei.add_argument(
+        "--replay-evidence-sha256",
+        default=None,
+        help="64-hex SHA-256 digest of independent replay evidence (required with --replay-failed)",
+    )
+    ei.add_argument(
+        "--export-public-key",
+        default=None,
+        help="write the exporter's SPKI PEM public key to this path",
+    )
+    ei.add_argument(
+        "--backend",
+        choices=["vendored", "cryptography"],
+        default=None,
+        help="Ed25519 signing backend",
+    )
 
     act = sub.add_parser("action", help="run GitHub Action PR verification workflow")
     act.add_argument("--repo", default=".")
@@ -438,7 +504,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"jittest {__version__} doctor")
     check("python >= 3.11", sys.version_info >= (3, 11), sys.version.split()[0])
 
-    git = subprocess.run(["git", "--version"], capture_output=True, text=True, errors="replace")
+    from .diff import git_env
+
+    git = subprocess.run(
+        ["git", "--version"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        env=git_env(),
+        timeout=60,
+    )
     check("git available", git.returncode == 0, git.stdout.strip())
 
     inside = subprocess.run(
@@ -446,6 +521,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         capture_output=True,
         text=True,
         errors="replace",
+        env=git_env(),
+        timeout=60,
     )
     check("inside a git repository", inside.stdout.strip() == "true", str(repo))
 
@@ -456,13 +533,37 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print("         pytest is not importable here, so the oracle will use the")
         print("         stdlib fallback, which does not support fixtures.")
 
-    has_key = any(os.getenv(k) for k in ("JITTEST_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"))
-    print(
-        f"  [{'ok  ' if has_key else 'warn'}] model API key "
-        f"{'found' if has_key else 'NOT found - only --dry-run will work'}"
-    )
-    if not has_key:
-        print("         `jittest oracles` needs no key and no network; it works now.")
+    from .llm import HTTPLLM
+
+    provider, _, model_name_part = cfg.model.partition("/")
+    if not model_name_part:
+        provider = "anthropic" if "claude" in cfg.model else "openai"
+    explicit_base = os.getenv("JITTEST_API_BASE")
+    try:
+        key_candidates = HTTPLLM._key_candidates(provider, explicit_base=explicit_base)
+        has_key = bool(HTTPLLM._find_key(provider, explicit_base=explicit_base))
+        is_local_ollama = HTTPLLM._is_local_ollama(provider, explicit_base=explicit_base)
+        api_base_error = ""
+    except LLMError as exc:
+        key_candidates = ["JITTEST_API_KEY"]
+        has_key = False
+        is_local_ollama = False
+        api_base_error = str(exc)
+    if api_base_error:
+        check("model API base invalid", False, api_base_error)
+    elif not has_key and is_local_ollama:
+        print(
+            f"  [ok  ] model API key not required for local ollama "
+            f"({', '.join(key_candidates)} optional)"
+        )
+    else:
+        checked = ", ".join(key_candidates)
+        print(
+            f"  [{'ok  ' if has_key else 'warn'}] model API key ({checked}) "
+            f"{'found' if has_key else 'NOT found - only --dry-run will work'}"
+        )
+        if not has_key:
+            print("         `jittest oracles` and `jittest verify` need no key; they work now.")
 
     # Check whether the configured model has known pricing.
     from .llm import price_for
@@ -695,6 +796,10 @@ def _cmd_explain(args: argparse.Namespace) -> int:
     info = explain_receipt(
         Path(args.artifact).resolve(),
         expected_signer=args.expected_signer,
+        expected_base=args.expected_base,
+        expected_head=args.expected_head,
+        expected_test_sha256=args.expected_test_sha256,
+        expected_repo=args.expected_repo,
         strict_signer=bool(args.strict_signer),
         require_confined=bool(args.require_confined),
     )
@@ -703,6 +808,57 @@ def _cmd_explain(args: argparse.Namespace) -> int:
     else:
         print(render_text(info))
     return int(info["exit_code"])
+
+
+def _cmd_export_interop(args: argparse.Namespace) -> int:
+    from .interop import (
+        InteropDependencyError,
+        export_interop_receipt,
+        export_public_key_spki_pem,
+    )
+    from .receipt import SigningKeyError
+
+    try:
+        envelope = export_interop_receipt(
+            Path(args.artifact).resolve(),
+            fmt=args.fmt,
+            signing_key=args.signing_key,
+            create_key=bool(args.create_key),
+            expected_signer=args.expected_signer,
+            expected_base=args.expected_base,
+            expected_head=args.expected_head,
+            expected_test_sha256=args.expected_test_sha256,
+            expected_repo=args.expected_repo,
+            strict_signer=bool(args.strict_signer),
+            require_confined=bool(args.require_confined),
+            server_attested=bool(args.server_attested),
+            allow_legacy_supported=bool(args.allow_legacy_supported),
+            replay_failed=bool(args.replay_failed),
+            replay_evidence_sha256=args.replay_evidence_sha256,
+            backend=args.backend,
+        )
+        if args.export_public_key:
+            pub_out = Path(args.export_public_key)
+            pub_out.parent.mkdir(parents=True, exist_ok=True)
+            pub_out.write_bytes(
+                export_public_key_spki_pem(args.signing_key, backend=args.backend)
+            )
+    except InteropDependencyError as exc:
+        print(f"jittest export-interop: {exc}", file=sys.stderr)
+        return 8
+    except (OSError, ValueError, SigningKeyError) as exc:
+        print(f"jittest export-interop: {exc}", file=sys.stderr)
+        return 2
+
+    rendered = json.dumps(envelope, ensure_ascii=False, indent=2) + "\n"
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+    else:
+        sys.stdout.buffer.write(rendered.encode("utf-8"))
+        sys.stdout.buffer.flush()
+    return 0
 
 
 def _cmd_action(args: argparse.Namespace) -> int:
@@ -733,6 +889,8 @@ def _dispatch(argv: list[str] | None = None) -> int:
         return _cmd_action(args)
     if args.command == "explain":
         return _cmd_explain(args)
+    if args.command == "export-interop":
+        return _cmd_export_interop(args)
     if args.command == "oracles":
         return _cmd_oracles(args)
     if args.command == "stats":

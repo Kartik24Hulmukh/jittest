@@ -176,9 +176,13 @@ def get_or_create_signing_key(key_path: Path | str | None = None) -> bytes:
     return seed
 
 
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {value}")
+
+
 def _canonical_bytes(evidence_dict: dict[str, Any]) -> bytes:
     d = {k: v for k, v in evidence_dict.items() if k != "signature"}
-    return json.dumps(d, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return json.dumps(d, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def _select_backend(backend: str | None) -> str:
@@ -250,14 +254,22 @@ def _match_single_entry(entry: str, k_hex: str, f_hex: str) -> bool:
     return False
 
 
+def _is_signer_file(raw_target: str) -> bool:
+    try:
+        return Path(raw_target).is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def _matches_signer(expected: str, key_hex: str, fingerprint: str) -> bool:
-    target = expected.strip().lower()
+    raw_target = expected.strip()
+    target = raw_target.lower()
     k_hex = key_hex.lower()
     f_hex = fingerprint.lower()
     if not target:
         return False
-    target_path = Path(expected)
-    if target_path.is_file():
+    if _is_signer_file(raw_target):
+        target_path = Path(raw_target)
         try:
             content = target_path.read_text(encoding="utf-8")
             for line in content.splitlines():
@@ -265,8 +277,8 @@ def _matches_signer(expected: str, key_hex: str, fingerprint: str) -> bool:
                 if _match_single_entry(entry, k_hex, f_hex):
                     return True
             return False
-        except OSError:
-            pass
+        except (OSError, UnicodeDecodeError):
+            return False
 
     return _match_single_entry(target, k_hex, f_hex)
 
@@ -790,7 +802,7 @@ def verify_receipt(
                         schema_status="INVALID",
                     )
                 raw_text = p.read_text(encoding="utf-8")
-                loaded = json.loads(raw_text)
+                loaded = json.loads(raw_text, parse_constant=_reject_json_constant)
                 if not isinstance(loaded, dict):
                     return ReceiptVerificationResult(
                         False,
@@ -814,7 +826,7 @@ def verify_receipt(
                 )
             if str_val.startswith("{") or str_val.startswith("["):
                 try:
-                    loaded = json.loads(str_val)
+                    loaded = json.loads(str_val, parse_constant=_reject_json_constant)
                     if not isinstance(loaded, dict):
                         return ReceiptVerificationResult(
                             False,
@@ -914,7 +926,11 @@ def verify_receipt(
 
     try:
         pub_bytes = bytes.fromhex(key_hex)
-        sig_bytes = base64.b64decode(sig_b64)
+        sig_bytes = base64.b64decode(sig_b64, validate=True)
+        if len(pub_bytes) != 32 or len(sig_bytes) != 64:
+            raise ValueError(
+                f"invalid Ed25519 key/signature length ({len(pub_bytes)}/{len(sig_bytes)})"
+            )
     except Exception as exc:
         return ReceiptVerificationResult(
             False,
@@ -924,7 +940,16 @@ def verify_receipt(
             execution_trust=execution_trust,
         )
 
-    data = _canonical_bytes(evidence_dict)
+    try:
+        data = _canonical_bytes(evidence_dict)
+    except (TypeError, ValueError) as exc:
+        return ReceiptVerificationResult(
+            False,
+            f"invalid_input: payload cannot be canonicalized: {str(exc) or type(exc).__name__}",
+            signature_valid=False,
+            schema_status="INVALID",
+            execution_trust=execution_trust,
+        )
 
     try:
         chosen = _select_backend(backend)
@@ -945,7 +970,7 @@ def verify_receipt(
         except Exception as exc:
             return ReceiptVerificationResult(
                 False,
-                f"signature_verification_failed: {exc}",
+                f"signature_verification_failed: {str(exc) or type(exc).__name__}",
                 signature_valid=False,
                 schema_status="INVALID",
                 execution_trust=execution_trust,
@@ -979,7 +1004,7 @@ def verify_receipt(
         signer_msg = "SIGNER_UNVERIFIED - integrity only, not authenticity"
     else:
         exp_str = str(expected_signer).strip()
-        if not Path(exp_str).is_file() and (len(exp_str) < 16 or not _is_hex(exp_str)):
+        if not _is_signer_file(exp_str) and (len(exp_str) < 16 or not _is_hex(exp_str)):
             signer_status = "INVALID_FORMAT"
             signer_msg = f"SIGNER_UNTRUSTED: SIGNER_INVALID_FORMAT: expected_signer '{exp_str}' must be at least 16 hex characters"
         elif _matches_signer(exp_str, key_hex, fingerprint):
@@ -990,11 +1015,19 @@ def verify_receipt(
             signer_msg = f"SIGNER_UNTRUSTED: signer fingerprint {fingerprint} does not match expected {expected_signer}"
 
     # Semantic & Schema validation
-    schema_res = validate_schema(evidence_dict)
-    semantic_res = validate_semantics(evidence_dict) if check_schema else SemanticResult(True, [])
+    if check_schema:
+        schema_res = validate_schema(evidence_dict)
+        semantic_res = validate_semantics(evidence_dict)
+    else:
+        schema_res = SchemaResult(
+            True, [], str(evidence_dict.get("schema_version", "")), status="NOT_CHECKED"
+        )
+        semantic_res = SemanticResult(True, [])
 
     schema_status = schema_res.status
-    if schema_status == "VALID_LEGACY":
+    if schema_status == "NOT_CHECKED":
+        schema_msg = "SCHEMA_NOT_CHECKED"
+    elif schema_status == "VALID_LEGACY":
         schema_msg = "SCHEMA_VALID_LEGACY: legacy schema 2.0 receipt"
     elif schema_status == "UNSUPPORTED":
         schema_msg = f"SCHEMA_UNSUPPORTED: {'; '.join(schema_res.errors)}"
@@ -1129,12 +1162,12 @@ def verify_receipt(
 
     overall_valid = (
         valid_sig
-        and (schema_status in ("VALID", "VALID_LEGACY"))
+        and (schema_status in ("VALID", "VALID_LEGACY", "NOT_CHECKED"))
         and semantic_res.valid
         and (provenance_status in ("MATCHED", "NOT_CHECKED"))
     )
-    if strict_signer:
-        overall_valid = overall_valid and (signer_status == "TRUSTED")
+    if (expected_signer is not None or strict_signer) and signer_status != "TRUSTED":
+        overall_valid = False
     if require_confined:
         overall_valid = overall_valid and (execution_trust == "CONFINED")
 

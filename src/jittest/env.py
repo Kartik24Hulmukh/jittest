@@ -16,10 +16,12 @@ import re
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import discovery
+from .diff import git_env
 from .proc import run_bounded
 
 try:
@@ -435,13 +437,18 @@ def get_commit_cutoff(repo_path: Path, commit_sha: str) -> str:
         return ""
     try:
         res = subprocess.run(
-            ["git", "-C", str(repo_path), "show", "-s", "--date=format:%Y-%m-%dT%H:%M:%SZ", "--format=%cd", commit_sha],
+            ["git", "-C", str(repo_path), "show", "-s", "--format=%ct", commit_sha],
             capture_output=True,
             text=True,
             errors="replace",
             check=True,
+            env=git_env(),
+            timeout=60,
         )
-        return res.stdout.strip()
+        raw_ct = res.stdout.strip()
+        if not raw_ct:
+            return ""
+        return datetime.fromtimestamp(int(raw_ct), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     except Exception:
         return ""
 

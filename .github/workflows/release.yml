@@ -36,7 +36,7 @@ jobs:
         # whose own suite failed (version drift). If a test leg is fork-context
         # sensitive, fix the test, never the gate.
         run: |
-          pip install -q '.[dev,melious]'
+          pip install -q '.[dev,melious,interop]'
           # Use pytest instead of unittest to avoid fork context issues
           PYTHONPATH=src python -m pytest tests/ -q --timeout=30 --tb=short
 
@@ -165,11 +165,13 @@ jobs:
           JITTEST_RELEASE_APPROVAL_SHA256: ${{ vars.JITTEST_RELEASE_APPROVAL_SHA256 }}
           BUILD_ATTEMPT: ${{ needs.verify-published.outputs.build-attempt }}
         run: python scripts/check_release_approval.py --dist dist --effect github_release --build-attempt "$BUILD_ATTEMPT"
+      - name: Extract release notes for this tag only
+        run: python scripts/extract_changelog_section.py --changelog CHANGELOG.md --version "$GITHUB_REF" --out "$RUNNER_TEMP/release-notes.md"
       - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: dist/*
           generate_release_notes: true
-          body_path: CHANGELOG.md
+          body_path: ${{ runner.temp }}/release-notes.md
 
   update-floating-tag:
     environment: pypi

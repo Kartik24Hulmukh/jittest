@@ -1,0 +1,97 @@
+rules:
+  - id: jittest-subprocess-git-missing-env
+    languages: [python]
+    severity: ERROR
+    message: >
+      git subprocess calls must pass env=git_env() (not omitted or None) so host
+      GIT_DIR/GIT_WORK_TREE or global config cannot hijack repository identity.
+    paths:
+      include:
+        - "**/src/jittest/**/*.py"
+    pattern-either:
+      - pattern: subprocess.run(["git", ...], ..., env=None, ...)
+      - pattern: subprocess.check_output(["git", ...], ..., env=None, ...)
+      - pattern: subprocess.check_call(["git", ...], ..., env=None, ...)
+      - pattern: subprocess.Popen(["git", ...], ..., env=None, ...)
+      - patterns:
+          - pattern: subprocess.run(["git", ...], ...)
+          - pattern-not: subprocess.run(["git", ...], ..., env=..., ...)
+      - patterns:
+          - pattern: subprocess.check_output(["git", ...], ...)
+          - pattern-not: subprocess.check_output(["git", ...], ..., env=..., ...)
+      - patterns:
+          - pattern: subprocess.check_call(["git", ...], ...)
+          - pattern-not: subprocess.check_call(["git", ...], ..., env=..., ...)
+      - patterns:
+          - pattern: subprocess.Popen(["git", ...], ...)
+          - pattern-not: subprocess.Popen(["git", ...], ..., env=..., ...)
+
+  - id: jittest-no-cross-provider-key-fallback
+    languages: [python]
+    severity: ERROR
+    message: >
+      Provider API key lookup must not silently fall back to ANTHROPIC_API_KEY
+      or OPENAI_API_KEY for non-Anthropic/non-OpenAI providers or custom bases.
+    paths:
+      include:
+        - "**/src/jittest/llm.py"
+    patterns:
+      - pattern-inside: |
+          def _find_key(...):
+              ...
+      - pattern-either:
+          - pattern: os.getenv("ANTHROPIC_API_KEY")
+          - pattern: os.getenv("OPENAI_API_KEY")
+          - pattern: os.environ.get("ANTHROPIC_API_KEY")
+          - pattern: os.environ.get("OPENAI_API_KEY")
+          - pattern: os.environ["ANTHROPIC_API_KEY"]
+          - pattern: os.environ["OPENAI_API_KEY"]
+
+  - id: jittest-unredacted-repo-path
+    languages: [python]
+    severity: ERROR
+    message: >
+      Receipt provenance.repo_path must pass through redact_paths(...) so home
+      directories (/home/<user>, /Users/<user>, C:/Users/<user>) are scrubbed.
+    paths:
+      include:
+        - "**/src/jittest/verify.py"
+    patterns:
+      - pattern: |
+          {..., "repo_path": $VAL, ...}
+      - pattern-not: |
+          {..., "repo_path": redact_paths(...), ...}
+
+  - id: jittest-workflow-moving-docker-tag
+    languages: [yaml]
+    severity: ERROR
+    message: >
+      Workflow container image pulls must be pinned by immutable @sha256 digest,
+      not a moving or untagged reference.
+    paths:
+      include:
+        - "**/.github/workflows/*.yml"
+    pattern-regex: '(?m)^[^#\n]*\bdocker\s+pull\s+(?:(?:--platform(?:=|\s+)\S+|--quiet|-q)\s+)*(?!["'']?\$)(?!-)(?!\S+@sha256:[0-9a-f]{64}(?:\s|$|["'']))[^\s"'']+'
+
+  - id: jittest-workflow-unpinned-docker-run
+    languages: [yaml]
+    severity: ERROR
+    message: >
+      Workflow docker run images must be pinned by immutable @sha256 digest
+      (for example docker.io/library/registry:2@sha256:<64 hex>).
+    paths:
+      include:
+        - "**/.github/workflows/*.yml"
+    pattern-regex: '(?m)^[^#\n]*\bdocker\s+run\s+(?:(?:-d|--rm|-i|-t|-it|--interactive|--tty|--init|--pull(?:=|\s+)\S+|--network(?:=|\s+)\S+|--name(?:=|\s+)\S+|-p(?:\s+|=)\S+|--publish(?:=|\s+)\S+|-v(?:\s+|=)\S+|-e(?:\s+|=)\S+|--env(?:=|\s+)\S+|--user(?:=|\s+)\S+|-u(?:\s+|=)\S+|--platform(?:=|\s+)\S+)\s+)*(?!["'']?\$)(?!-)(?![0-9.]+:[0-9]+:[0-9]+(?:\s|$))(?!\S+@sha256:[0-9a-f]{64}(?:\s|$|["'']))[^\s"'']+'
+
+  - id: jittest-dockerfile-unpinned-from
+    languages: [dockerfile]
+    severity: ERROR
+    message: >
+      Dockerfile FROM instructions must reference scratch, a build arg, or an
+      image pinned by immutable @sha256 digest.
+    paths:
+      include:
+        - "**/Dockerfile"
+        - "**/Dockerfile.*"
+    pattern-regex: '(?im)^\s*FROM\s+(?:--platform=\S+\s+)*(?!scratch(?:\s|$)|\$)(?!\S+@sha256:[0-9a-f]{64}(?:\s|$))[^\s]+'

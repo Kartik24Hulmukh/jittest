@@ -1,9 +1,16 @@
 name: ga73-settled-pr-pilot
 on:
-  push:
-    branches: [harden/jittest-v1-launch]
-    paths: ['eval/ga73_pr_pilot.py', 'eval/ga73_click_manifest.json', '.github/workflows/ga73-pr-pilot.yml']
   workflow_dispatch:
+    inputs:
+      pr_context_mode:
+        description: "PR context framing mode (factual, claim_stuffed, stripped)"
+        required: false
+        default: "factual"
+        type: choice
+        options:
+          - factual
+          - claim_stuffed
+          - stripped
 permissions:
   contents: read
 concurrency:
@@ -25,11 +32,12 @@ jobs:
       - name: Build and pin trusted Python 3.13 pytest runtime
         run: |
           set -euo pipefail
-          docker pull python:3.13-slim
-          BASE=$(docker image inspect -f '{{index .RepoDigests 0}}' python:3.13-slim)
+          # Pin base build input to DEFAULT_SANDBOX_IMAGE from src/jittest/config.py.
+          docker pull docker.io/library/python@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b
+          BASE=$(docker image inspect -f '{{index .RepoDigests 0}}' docker.io/library/python@sha256:7c61056e61ac89e852de05f3dc6fa51a6dd2181797bceed46aa725dd7cb2cd3b)
           echo "$BASE" > ga73-canary-base-image.txt
           docker build --build-arg PYTHON_BASE="$BASE" -t localhost:5000/jittest-ga73-canary:live docker/ga73-canary
-          docker run -d --name ga73-registry -p 127.0.0.1:5000:5000 registry:2
+          docker run -d --name ga73-registry -p 127.0.0.1:5000:5000 docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
           docker push localhost:5000/jittest-ga73-canary:live
           PIN=$(docker image inspect -f '{{index .RepoDigests 0}}' localhost:5000/jittest-ga73-canary:live)
           docker pull "$PIN"
@@ -59,15 +67,24 @@ jobs:
           JITTEST_SANDBOX_BACKEND: docker
           JITTEST_MAX_RETRIES: '1'
           JITTEST_HTTP_TIMEOUT: '300'
+          JITTEST_CANDIDATE_DIR: ga73-candidates
           PYTHONHASHSEED: '0'
-        run: python eval/ga73_pr_pilot.py --repo /tmp/ga73-click --out ga73-pr-pilot.json
+        run: python eval/ga73_pr_pilot.py --repo /tmp/ga73-click --out ga73-pr-pilot.json --pr-context-mode "${{ inputs.pr_context_mode || 'factual' }}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
           name: ga73-pr-pilot-${{ github.sha }}
+          retention-days: 30
           path: |
             ga73-pr-pilot.json
             ga73-canary-base-image.txt
             ga73-canary-runtime-image.txt
             ga73-canary-fx.xml
           if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: ga73-pr-pilot-candidates-${{ github.sha }}
+          retention-days: 30
+          path: ga73-candidates/
+          if-no-files-found: warn

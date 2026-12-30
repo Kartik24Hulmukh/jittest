@@ -137,8 +137,12 @@ Do NOT promote to GA on this commit alone; see docs/PREMORTEM-2026-09-12.md.
   (`test_p0_gates.py`, `test_wave3_isolation.py`, `test_receipt_json_schema.py`,
   `test_phase2_observability_runtime.py`); `ruff check` clean on the three
   changed files.
-- Still open on #198: item 1 (Option C not reachable from the public verify
-  path -- `verify_test` calls `plan_sandbox` without `runtime_image`), item 3
-  (readiness semantics beyond `requirements.txt`), item 4 (refusal receipts).
-  Not claimed fixed here; scoped to item 2 only per the convergence-limit
-  guardrail (max 5 remediation cycles per module before checkpointing).
+- Update (post-`v0.4.1` hardening): `#198` item 1 is now wired (`verify_test`
+  loads `runtime_image` strictly from BASE via `load_runtime_image(repo_path,
+  resolved_base)`, validates `@sha256:` pinning, and passes it to
+  `plan_sandbox`; Mode B `pipeline.py` also enforces BASE-only Option C Rule 2
+  without falling back to HEAD `cfg.runtime_image`). Refusal receipts are
+  emitted on `VerifyRefusalError` (post-plan) and `SandboxUnavailable` in
+  `action.py`. Still open before GA: broad readiness semantics beyond
+  `requirements.txt`, third-party registry-published Option C E2E proof, and
+  independent blind human adjudication.

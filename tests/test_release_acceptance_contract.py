@@ -19,7 +19,7 @@ class ReleaseAcceptanceContract(unittest.TestCase):
         self.assertIn("needs: [verify-published, github-release]", text)
         self.assertIn("check_distributable.py --dist dist", text)
         self.assertIn("check_published_bytes.py --dist dist", text)
-        self.assertIn("pip install -q '.[dev,melious]'", text)
+        self.assertIn("pip install -q '.[dev,melious,interop]'", text)
 
     def test_packaged_source_missing_or_modified_fails(self):
         spec = importlib.util.spec_from_file_location("distributable", ROOT / "scripts/check_distributable.py")

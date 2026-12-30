@@ -30,7 +30,6 @@ jobs:
           pr-number: ${{ github.event.pull_request.number }}
           sandbox-mode: 'required'
           policy: 'advisory'
-          budget: '1.00'
           output-dir: 'jittest-telemetry'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()

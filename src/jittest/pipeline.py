@@ -21,7 +21,7 @@ from ._pipeline_helpers import (
 )
 from .assess import Assessment, parse_assessment
 from .config import Config
-from .diff import GitError, extract_targets, git_diff
+from .diff import GitError, extract_targets, git_diff, git_env
 from .execute import Worktree, differential_check
 from .ledger import Candidate, Ledger
 from .llm import (
@@ -58,7 +58,9 @@ def run(
 ) -> Report:
     started = time.time()
     repo = Path(repo).resolve()
-    run_id = f"{repo.name}_{base[:8]}_{head[:8]}_{int(started)}"
+    safe_base = base.replace("/", "-").replace("\\", "-")[:8]
+    safe_head = head.replace("/", "-").replace("\\", "-")[:8]
+    run_id = f"{repo.name}_{safe_base}_{safe_head}_{int(started)}"
     report = Report(repo=repo.name, base=base, head=head, model=llm.model,
                     reruns=cfg.reruns)
 
@@ -113,10 +115,21 @@ def run(
                 f"Lower `risk_threshold` to widen the net.")
         elif not all_targets:
             import subprocess
-            res = subprocess.run(
-                ["git", "-C", str(repo), "merge-base", "--is-ancestor", head, base],
-                capture_output=True
-            )
+            try:
+                res = subprocess.run(
+                    ["git", "-C", str(repo), "merge-base", "--is-ancestor", head, base],
+                    capture_output=True,
+                    env=git_env(),
+                    timeout=60,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                report.diff_status = "git_failed"
+                report.errors.append(f"git merge-base failed: {exc}")
+                report.model_requests = llm.usage.calls
+                report.duration_s = time.time() - started
+                report.wall_clock_s = report.duration_s
+                report.phases["run_total_s"] = report.duration_s
+                return report
             has_py = any(
                 line.startswith("diff --git a/") and line.strip().endswith(".py")
                 for line in diff_text.splitlines()
@@ -138,11 +151,11 @@ def run(
 
 
     # Option C (docs/RUNTIME-IMAGES.md): resolve the maintainer-pinned runtime
-    # image before planning. Rule 2 - the base branch decides; Rule 1 - an
-    # unpinned reference is refused loudly and ignored, never run as a tag.
+    # image before planning. Rule 2 - strictly the base branch (or operator
+    # JITTEST_RUNTIME_IMAGE env fallback inside load_runtime_image), never
+    # cfg.runtime_image from HEAD; Rule 1 - an unpinned reference is refused
+    # loudly and ignored, never run as a tag.
     runtime_image, rt_notes = load_runtime_image(repo, base)
-    if not runtime_image and cfg.runtime_image:
-        runtime_image = cfg.runtime_image.strip()
     for note in rt_notes:
         emit(note)
     if runtime_image:
@@ -170,6 +183,10 @@ def run(
         # Every telemetry line restates the confinement actually used.
         kwargs.setdefault("sandbox_backend", sbx.backend)
         kwargs.setdefault("sandbox_image_digest", sbx.image_digest)
+        kwargs.setdefault(
+            "candidate_base_dir",
+            cfg.candidate_dir or (Path.home() / ".jittest" / "candidates"),
+        )
         _telemetry(*args, **kwargs)
 
     for note in sbx.notes:
@@ -220,6 +237,7 @@ def run(
                     except BudgetExceeded as exc:
                         report.errors.append(str(exc))
                         emit("budget exhausted, stopping generation")
+                        model_gone = True
                         break
                     except RateLimitedError as exc:
                         report.errors.append(f"rate limited: {exc}")
@@ -337,6 +355,7 @@ def run(
 
                     # Proven catching. Now, and only now, ask whether a human cares.
                     try:
+                        report.model_request_attempts += 1
                         payload = llm.complete_json(
                             P.ASSESSOR_SYSTEM,
                             P.ASSESSOR_USER.format(
@@ -351,7 +370,25 @@ def run(
                             temperature=0.0,
                         )
                         assessment = parse_assessment(payload)
-                    except (LLMError, BudgetExceeded) as exc:
+                    except (ModelUnavailableError, QuotaExhaustedError) as exc:
+                        report.errors.append(f"assessor unavailable: {exc}")
+                        report.diff_status = (
+                            "quota_exhausted"
+                            if isinstance(exc, QuotaExhaustedError)
+                            else "model_unavailable"
+                        )
+                        _bump(report.discarded, report.diff_status)
+                        model_gone = True
+                        assessment = Assessment(
+                            verdict="unclear", confidence=0.0,
+                            summary="assessor did not run; the oracle result stands")
+                    except BudgetExceeded as exc:
+                        report.errors.append(f"assessor unavailable: {exc}")
+                        model_gone = True
+                        assessment = Assessment(
+                            verdict="unclear", confidence=0.0,
+                            summary="assessor did not run; the oracle result stands")
+                    except LLMError as exc:
                         report.errors.append(f"assessor unavailable: {exc}")
                         assessment = Assessment(
                             verdict="unclear", confidence=0.0,
@@ -392,8 +429,12 @@ def run(
         if (report.model_requests == 0 and report.diff_status == "ok"
                 and report.discarded.get("model_error", 0) > 0):
             report.diff_status = "model_error"
-        if report.model_requests == 0 and report.rate_limited_candidates > 0:
+        if (report.model_requests == 0 and report.diff_status == "ok"
+                and report.rate_limited_candidates > 0):
             report.diff_status = "rate_limited"
+        if (report.model_requests == 0 and report.diff_status == "ok"
+                and report.discarded.get("timed_out", 0) > 0):
+            report.diff_status = "timed_out"
         if owns_ledger:
             ledger.close()
 
